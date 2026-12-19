@@ -90,3 +90,5 @@ The `rattle` executable checks these proofs itself, and it is not verified since
 | `third_party/` | Ported code, and the licenses of the projects that Rattle builds on |
 
 Each crate keeps its specifications in `specs/` and its proofs in `proofs/`. See [RELATED_WORK.md](RELATED_WORK.md) and [NOTICE](NOTICE) for the work that Rattle builds on.
+
+<!-- Modified for macOS by the rattle-arm project, 2026. -->

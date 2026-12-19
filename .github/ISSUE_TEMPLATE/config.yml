@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/jiayaoqijia/rattle-arm/security/advisories/new
+    about: Please report it in private.
+  - name: Bug in Rattle itself, also on Linux
+    url: https://github.com/anthropics/rattle/issues
+    about: This repository is only about the port to Macs.

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for macOS by the rattle-arm project, 2026.
 
 //! A module's CHECKED ARTIFACT: its admitted kernel items in their binary form plus the
 //! elaborator's interface for its names, written after the module is elaborated and read by an

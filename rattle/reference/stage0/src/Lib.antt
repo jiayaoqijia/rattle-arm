@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified for macOS by the rattle-arm project, 2026.
 
 -- The steps of `stage0.sh`. Each runs in a process of its own, and prints a value for later ones.
 
