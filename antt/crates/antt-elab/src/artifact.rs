@@ -448,11 +448,12 @@ fn build_stamp() -> &'static (String, Option<String>) {
     })
 }
 
-/// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
-/// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
-/// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
-/// there is none to read, and what to do about it.
+/// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept
+/// inside the file ([`build_id_of`], and [`mach_o_uuid_of`] on macOS). `Err`: why there is none to
+/// read, and what to do about it.
+#[cfg(not(target_os = "macos"))]
 fn linker_build_id() -> Result<String, String> {
+    // This opens the file the process was started from, even after a rebuild has put another at its path.
     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
     })?;
@@ -461,10 +462,58 @@ fn linker_build_id() -> Result<String, String> {
     })
 }
 
+/// The same on macOS, which has no `/proc`. So this opens the PATH that the process was started from, and a
+/// rebuild that replaces that file between the start and this read is taken for the process. The read is at
+/// the start of a run, and nothing should rebuild antt while it runs.
+#[cfg(target_os = "macos")]
+fn linker_build_id() -> Result<String, String> {
+    let mut exe = std::env::current_exe()
+        .and_then(std::fs::File::open)
+        .map_err(|e| format!("it cannot open its own executable to read its UUID ({e})"))?;
+    mach_o_uuid_of(&mut exe).ok_or_else(|| {
+        "its executable has no UUID that antt can read, which is the one Apple's linker writes into a thin 64-bit Mach-O file unless it is given -no_uuid".to_string()
+    })
+}
+
+/// The UUID of a thin 64-bit little-endian Mach-O file, in hex: the linker's hash of what it linked. `None` for any
+/// other file (a universal one too), for one with no UUID or a zero one, and for one whose commands do not hold together.
+#[cfg(any(target_os = "macos", test))]
+fn mach_o_uuid_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
+    const MAGIC_64: u32 = 0xfeed_facf;
+    const LC_UUID: u32 = 0x1b;
+    let u32_at =
+        |b: &[u8], at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let mut head = [0u8; 32];
+    file.seek(std::io::SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut head).ok()?;
+    if u32_at(&head, 0)? != MAGIC_64 {
+        return None;
+    }
+    let (count, size) = (u32_at(&head, 16)?, u32_at(&head, 20)? as usize);
+    // (the commands of a large program are a few kilobytes)
+    if size > 1 << 20 {
+        return None;
+    }
+    let mut commands = vec![0u8; size];
+    file.read_exact(&mut commands).ok()?;
+    let mut rest = &commands[..];
+    for _ in 0..count {
+        let (kind, len) = (u32_at(rest, 0)?, u32_at(rest, 4)? as usize);
+        let command = rest.get(..len).filter(|it| it.len() >= 8)?;
+        if kind == LC_UUID {
+            let id = command.get(8..24)?;
+            return (id != [0; 16]).then(|| id.iter().map(|b| format!("{b:02x}")).collect());
+        }
+        rest = &rest[len..];
+    }
+    None
+}
+
 /// The GNU build id of a 64-bit little-endian ELF file, in hex; `None` for any other file, for one
 /// linked without a build id, and for one whose headers do not hold together. It is the note
 /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
 /// the file header, the table of program headers, the segment.
+#[cfg(any(not(target_os = "macos"), test))]
 fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
     use std::io::SeekFrom;
     let u16_at =
@@ -519,6 +568,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
 
 /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
 /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
+#[cfg(any(not(target_os = "macos"), test))]
 fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
     const NT_GNU_BUILD_ID: usize = 3;
     let u32_at =
@@ -6408,6 +6458,31 @@ mod header_tests {
     /// The build id is the contents of the `GNU` note of type 3, wherever among the note segments
     /// and notes it stands and whichever way its segment is padded; a file that has none, or does
     /// not hold together, gives none.
+    #[test]
+    fn a_mach_o_uuid_is_read_from_its_command_and_from_nothing_else() {
+        let id = [7u8; 16];
+        let uuid = |id: &[u8]| [&0x1b_u32.to_le_bytes(), &24_u32.to_le_bytes(), id].concat();
+        let other = [&2_u32.to_le_bytes()[..], &16_u32.to_le_bytes(), &[0; 8]].concat();
+        let file = |magic: u32, commands: &[Vec<u8>]| {
+            let mut words = [magic, 0, 0, 2, 0, 0, 0, 0];
+            words[4] = commands.len() as u32;
+            words[5] = commands.concat().len() as u32;
+            let mut bytes: Vec<u8> = words.iter().flat_map(|it| it.to_le_bytes()).collect();
+            bytes.extend(commands.concat());
+            bytes
+        };
+        let read = |bytes: Vec<u8>| mach_o_uuid_of(&mut std::io::Cursor::new(bytes));
+        let expected = "07".repeat(16);
+        let whole = file(0xfeed_facf, &[other.clone(), uuid(&id)]);
+        assert_eq!(read(whole.clone()).as_deref(), Some(&*expected));
+        // Not a thin 64-bit file, no such command, no hash in it, and a command that is cut off or has no length.
+        assert_eq!(read(file(0xfeed_face, &[uuid(&id)])), None);
+        assert_eq!(read(file(0xfeed_facf, &[other])), None);
+        assert_eq!(read(file(0xfeed_facf, &[uuid(&[0; 16])])), None);
+        assert_eq!(read(whole[..whole.len() - 1].to_vec()), None);
+        assert_eq!(read(file(0xfeed_facf, &[vec![0; 8], uuid(&id)])), None);
+    }
+
     #[test]
     fn a_build_id_is_read_from_a_note_and_from_nothing_else() {
         type Note<'a> = (&'a [u8], u32, &'a [u8]);
