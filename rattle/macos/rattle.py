@@ -14,6 +14,8 @@
 A TARGET is a label like //tests/programs/cat, a package's folder, or one .rt file, which may use std. It
 reads BUILD.bazel files as Python, which Starlark nearly is, and knows only Rattle's own rules.
 
+Proofs run one at a time, since the library's take up to 8 GB. With more memory, set PROOFS to how many may.
+
 A verdict is about the program's MIR, under the model of Linux on x86-64. No theorem covers the ARM
 executable: macos/mirc, clang, macos/runtime and macOS are trusted to run that MIR as the model says.
 """
@@ -263,7 +265,7 @@ class Build:
         # More flags for clang when it compiles and links a program.
         self.flags = []
         # A proof takes gigabytes of memory, and many threads.
-        self.proving = threading.Semaphore(1)
+        self.proving = threading.Semaphore(int(os.environ.get("PROOFS", 1)))
 
     # -- Targets
 
@@ -624,6 +626,10 @@ class Build:
 
     def verdict(self, crate):
         """Proves a program and all below it, and compiles the MIR that this verified."""
+        return self.program(crate, *self.proved_mir(crate))
+
+    def proved_mir(self, crate):
+        """Proves a program and all below it. Gives the file of MIR that this verified, and its key."""
         if not crate.is_program:
             raise Failure(f"{crate} is a library, so it has no verdict; `check` proves it")
         crates = [*self.below(crate), crate]
@@ -636,8 +642,7 @@ class Build:
             command += ["--processor", crate.options["processor"]]
         output = f"{crate.out}.verified.mir"
         command = [*command, "--mir", "--output", output, *(f"{it.out}.theorem" for it in crates)]
-        key = self.step(output, command, [], [key, *keys], is_proof=True, note=f"{crate.short}'s verdict")
-        return self.program(crate, output, key)
+        return output, self.step(output, command, [], [key, *keys], is_proof=True, note=f"{crate.short}'s verdict")
 
 
 def threads():

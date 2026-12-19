@@ -16,7 +16,8 @@ A PACKAGE is a folder with a BUILD.bazel, or one that has some below it. The def
 
 With --linux, it builds them for x86-64 Linux with the compiler's own backend. Run it on a Mac with --build-only
 and --hashes, and on Linux with a compiler from there, to see that the two write the same bytes. --prebuilt runs
-the programs that the other built, from a copy of its build/native/out.
+the programs that the other built, from a copy of its build/native/out. With --proved too, it only gets the
+verdicts, and the hashes are those of the MIR that they proved.
 """
 
 import argparse
@@ -191,6 +192,10 @@ def main():
         if skipped:
             return "skipped", skipped
         try:
+            if options.linux and options.proved:
+                mir, _ = build.proved_mir(build.crate(ROOT, package, test["name"]))
+                hashes[f"//{package}:{test['name']}"] = build.hash(pathlib.Path(mir))
+                return "ok", ""
             if options.linux:
                 program = build_for_linux(build, package, test, options)
             elif options.proved:

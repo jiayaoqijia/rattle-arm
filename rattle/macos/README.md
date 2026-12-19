@@ -63,6 +63,7 @@ The library and its contracts are those of x86-64 Linux, unchanged. So `cfg(targ
 rattle/macos/tests/programs.py                    # every `program_test`, natively
 rattle/macos/tests/programs.py tests/library      # some of them
 rattle/macos/tests/programs.py --proved --jobs 3  # those with proofs, each after its own verdict
+PROOFS=4 rattle/macos/tests/programs.py --proved  # the same with 4 proofs at once, for a machine with more than 16 GB
 rattle/macos/tests/programs.py --loopback         # those that want a network of their own, on this machine's
 rattle/macos/tests/others.py                      # the compiler's unit tests, and the errors that it has to report
 (cd rattle/macos/mirc && cargo test)
@@ -70,6 +71,6 @@ rattle/macos/tests/others.py                      # the compiler's unit tests, a
 
 A test that can't pass here is listed in `tests/programs.py` with the reason, and counts as `known`. Tests for a network of their own, an x86 processor or Rust are skipped. No script here runs the `theorem_test` and `logic_test` rules, which are nearly all about the compiler's own proofs: those add to the logic, so prove them on Linux.
 
-To test what a Mac compiles for Linux, build the programs with `programs.py --linux --build-only`, copy `rattle/build/native/out` to a Linux machine, and run `programs.py --linux --prebuilt FOLDER` there. With `--hashes FILE`, it writes down the hash of each executable, to compare with those of a compiler on Linux.
+To test what a Mac compiles for Linux, build the programs with `programs.py --linux --build-only`, copy `rattle/build/native/out` to a Linux machine, and run `programs.py --linux --prebuilt FOLDER` there. With `--hashes FILE`, it writes down the hash of each executable, to compare with those of a compiler on Linux. With `--linux --proved`, those are the hashes of the MIR that each verdict proved, and `others.py --linux` does the same for the compiler's unit tests. An executable and its MIR have the paths of their sources, so both checkouts need the same path.
 
 AnTT's own tests run with `cargo test` in `antt/`. Two tests in `antt-elab`'s `the_walk` need a disk that tells upper from lower case, so they fail on a Mac's usual one. They pass with `TMPDIR` on a case-sensitive volume. Those that say `needs a calm machine` may fail beside others; run them alone.
