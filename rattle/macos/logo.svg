@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="rattle-arm: a chip with a check mark">
+  <!-- SPDX-License-Identifier: GPL-3.0-only -->
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g stroke="#4f6fa8" stroke-width="6" stroke-linecap="round"><path d="M46 18 V30 M46 98 V110 M18 46 H30 M98 46 H110"/><path d="M64 18 V30 M64 98 V110 M18 64 H30 M98 64 H110"/><path d="M82 18 V30 M82 98 V110 M18 82 H30 M98 82 H110"/></g>
+  <rect x="30" y="30" width="68" height="68" rx="12" fill="#22345c" stroke="#7fa7ff" stroke-width="4"/>
+  <circle cx="42" cy="42" r="3" fill="#7fa7ff"/>
+  <path d="M47 66 L59 79 L82 52" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

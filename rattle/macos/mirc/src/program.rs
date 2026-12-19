@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Finds all that a program needs, with every generic argument filled in, and writes it as C files.
 

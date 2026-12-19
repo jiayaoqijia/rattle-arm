@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """Builds the programs of `program_test` rules for macOS, runs them, and checks their status and output.
 
@@ -9,6 +9,9 @@
 
 With --proved, it gets each program's verdict first, and runs the MIR that this proved. Programs that say
 `proved = False` or call foreign code are skipped.
+
+With --repeat COUNT, it runs each program that often, with eight runs at once for each job, to find what fails only
+sometimes. What a Mac program was doing when it ran out of time is in the file `sample` of its scratch folder.
 
 With --loopback, it runs only the tests that want a network of their own, one at a time on this machine's.
 
@@ -126,6 +129,8 @@ def execute(program, test, source, scratch):
                 running.send_signal(getattr(signal, f"SIG{test['signal']}", None) or int(test["signal"]))
             status = running.wait(timeout=120)
         except subprocess.TimeoutExpired:
+            if sys.platform == "darwin":
+                subprocess.run(["sample", str(running.pid), "1", "-file", str(scratch / "sample")], capture_output=True)
             running.kill()
             running.wait()
             raise Failure("it runs for over 2 minutes")
@@ -157,17 +162,35 @@ def run_test(build, package, test, scratch, program):
     shutil.rmtree(scratch)
 
 
+def run_often(count, *test):
+    """Runs a test many times, eight at once, and says how many failed and why the first did."""
+    *rest, scratch, program = test
+    failures = []
+
+    def one(number):
+        try:
+            run_test(*rest, scratch / str(number), program)
+        except Failure as why:
+            failures.append(f"run {number}: {why}")
+
+    with concurrent.futures.ThreadPoolExecutor(8) as runs:
+        list(runs.map(one, range(count)))
+    if failures:
+        raise Failure(f"{len(failures)} of {count} runs failed, as {failures[0]}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--compiler", default=rattle.NATIVE / "rattle", type=pathlib.Path)
     parser.add_argument("--jobs", default=os.cpu_count() or 4, type=int)
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--loopback", action="store_true")
+    parser.add_argument("--repeat", default=1, type=int)
     parser.add_argument("--proved", action="store_true")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--prebuilt", type=pathlib.Path)
     parser.add_argument("--hashes", type=pathlib.Path)
-    parser.add_argument("packages", nargs="*", default=["tests"])
+    parser.add_argument("packages", nargs="*", default=["tests", "macos"])
     options = parser.parse_args()
     options.jobs = 1 if options.loopback else options.jobs
     os.environ["JOBS"] = "2"
@@ -204,7 +227,9 @@ def main():
                 program = build.program(build.crate(ROOT, package, test["name"]))
             hashes[f"//{package}:{test['name']}"] = build.hash(program)
             if not options.build_only:
-                run_test(build, package, test, rattle.NATIVE / "scratch" / package.replace("/", "_") / test["name"], program)
+                what = (build, package, test, rattle.NATIVE / "scratch" / package.replace("/", "_") / test["name"], program)
+                once = options.repeat == 1 or f"//{package}:{test['name']}" in KNOWN
+                run_test(*what) if once else run_often(options.repeat, *what)
             return "ok", ""
         except Exception as why:
             known = None if options.linux else KNOWN.get(f"//{package}:{test['name']}")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 # compile-c.sh FOLDER OUTPUT [LINKED...]: compiles the C that mirc wrote to FOLDER, with the runtime.
 # OPTIMIZE is clang's level. LINKED are more files and flags for the linker.

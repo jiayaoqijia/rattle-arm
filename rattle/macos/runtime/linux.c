@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-only
 
 // Linux's system calls, on macOS. Rattle's library speaks to x86-64 Linux, and so do the contracts of its
 // programs. So these take Linux's flags and structs, and give Linux's errors. mirc gives a program a weak
@@ -46,7 +46,8 @@ ssize_t __getdirentries64(int file, void *buffer, size_t size, off_t *base);
 
 // ---- Errors
 
-enum { L_EPERM = 1, L_EBADF = 9, L_EFAULT = 14, L_EINVAL = 22, L_ENOSYS = 38, L_EISDIR = 21, L_ERANGE = 34, L_EOPNOTSUPP = 95 };
+enum { L_EPERM = 1, L_EBADF = 9, L_EFAULT = 14, L_EINVAL = 22, L_ENOSYS = 38, L_ENOENT = 2, L_ENOMEM = 12, L_EBUSY = 16,
+       L_EEXIST = 17, L_ENOTDIR = 20, L_EISDIR = 21, L_ENOTEMPTY = 39, L_ERANGE = 34, L_EOPNOTSUPP = 95 };
 
 static const u8 linux_errors[] = {
     [EDEADLK] = 35, [EAGAIN] = 11, [EINPROGRESS] = 115, [EALREADY] = 114, [ENOTSOCK] = 88,
@@ -154,7 +155,6 @@ u64 sys_fdatasync(u64 file) { return sys_fsync(file); }
 u64 sys_syncfs(u64 file) { return sys_fsync(file); }
 u64 sys_sync(void) { sync(); return 0; }
 u64 sys_ftruncate(u64 file, u64 size) { return done(ftruncate((int)file, size)); }
-u64 sys_truncate(u64 path, u64 size) { return done(truncate((char *)path, size)); }
 u64 sys_fadvise64(u64 file) { return fcntl((int)file, F_GETFD) < 0 ? failed() : 0; }
 u64 sys_readahead(u64 file) { return sys_fadvise64(file); }
 
@@ -239,6 +239,87 @@ static int at_flags(u64 flags) {
   return (flags & NO_FOLLOW ? AT_SYMLINK_NOFOLLOW : 0) | (flags & 0x400 ? AT_SYMLINK_FOLLOW : 0);
 }
 
+// Where a path leads, for a call that takes a folder and a path.
+struct place {
+  int folder, opened;
+  char *path;
+  // Of the path's end, which only `find_end` reads: whether it had slashes, and if it is `.`, `..` or `/`,
+  // the error that Linux has for removing that folder.
+  int has_slash, is_dots;
+  char own[PATH_MAX];
+};
+
+static void leave(struct place *it) {
+  int error = errno;
+  if (it->opened >= 0) close(it->opened);
+  errno = error;
+}
+#define PLACE(name) \
+  __attribute__((cleanup(leave))) struct place name; \
+  name.opened = -1
+
+// Linux takes paths of up to 4,095 bytes, and macOS of 1,023, so this opens the folders along a longer one.
+static int find(struct place *it, u64 directory, u64 path) {
+  it->folder = folder(directory);
+  it->path = (char *)path;
+  if (!path) return errno = EFAULT, -1;
+  if (strnlen(it->path, PATH_MAX) < PATH_MAX) return 0;
+  if (strnlen(it->path, 4096) == 4096) return errno = ENAMETOOLONG, -1;
+  do {
+    u64 cut = PATH_MAX - 1;
+    while (cut && it->path[cut] != '/') cut--;
+    if (!cut) return errno = ENAMETOOLONG, -1;
+    memcpy(it->own, it->path, cut);
+    it->own[cut] = 0;
+    int next = openat(it->folder, it->own, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+    if (next < 0) return -1;
+    leave(it);
+    it->folder = it->opened = next;
+    it->path += cut;
+    while (*it->path == '/') it->path++;
+    if (!*it->path) it->path = ".";
+  } while (strnlen(it->path, PATH_MAX) == PATH_MAX);
+  return 0;
+}
+
+static int is_empty(u64 path) { return path && !*(char *)path; }
+
+static int status_at(struct place *it, struct stat *mine, int flags) { return fstatat(it->folder, it->path, mine, flags); }
+
+// Finds a path whose last name a call makes, moves or removes. The two systems differ in what slashes after it
+// mean, so this takes them off. It fails unless the folder of that name exists, which Linux looks at first.
+static int find_end(struct place *it, u64 directory, u64 path) {
+  struct stat mine;
+  if (find(it, directory, path) < 0) return -1;
+  u64 size = strlen(it->path), end = size;
+  while (end > 1 && it->path[end - 1] == '/') end--;
+  u64 start = end;
+  while (start && it->path[start - 1] != '/') start--;
+  char *name = it->path + start;
+  it->has_slash = end < size;
+  it->is_dots = !size || *name != '.' ? (size && start == end ? L_EBUSY : 0)
+                : end - start == 1    ? L_EINVAL
+                : end - start == 2 && name[1] == '.' ? L_ENOTEMPTY : 0;
+  if (start) {
+    char parent[PATH_MAX];
+    memcpy(parent, it->path, start);
+    parent[start] = 0;
+    if (fstatat(it->folder, parent, &mine, 0) < 0) return -1;
+  }
+  if (it->has_slash) {
+    memmove(it->own, it->path, end);
+    it->own[end] = 0;
+    it->path = it->own;
+  }
+  return 0;
+}
+
+// The kind of file at a place, or 0 if there is none.
+static u32 kind_at(struct place *it) {
+  struct stat mine;
+  return status_at(it, &mine, AT_SYMLINK_NOFOLLOW) < 0 ? 0 : mine.st_mode & S_IFMT;
+}
+
 u64 sys_openat(u64 directory, u64 path, u64 flags, u64 mode) {
   static const int pairs[][2] = {
       {0100, O_CREAT}, {0200, O_EXCL}, {0400, O_NOCTTY}, {01000, O_TRUNC}, {02000, O_APPEND}, {04000, O_NONBLOCK},
@@ -250,9 +331,31 @@ u64 sys_openat(u64 directory, u64 path, u64 flags, u64 mode) {
     if (flags & pairs[k][0]) mine |= pairs[k][1];
   // O_PATH, which opens even a link itself.
   if (flags & 010000000) mine = O_EVTONLY | (mine & (O_DIRECTORY | O_CLOEXEC)) | (mine & O_NOFOLLOW ? O_SYMLINK : 0);
-  return done(openat(folder(directory), (char *)path, mine, (int)mode));
+  PLACE(at);
+  if (find(&at, directory, path) < 0) return failed();
+  if (!(mine & O_CREAT)) return done(openat(at.folder, at.path, mine));
+  // Linux makes no file for a name with a slash after it, and opens no folder with this flag.
+  u64 size = strlen(at.path);
+  if (size && at.path[size - 1] == '/') {
+    PLACE(end);
+    if (find_end(&end, directory, path) < 0) return failed();
+    return fail(end.is_dots && mine & O_EXCL ? L_EEXIST : L_EISDIR);
+  }
+  int file = openat(at.folder, at.path, mine, (int)mode);
+  struct stat made;
+  if (file < 0 || fstat(file, &made) < 0 || !S_ISDIR(made.st_mode)) return done(file);
+  close(file);
+  return fail(L_EISDIR);
 }
 u64 sys_open(u64 path, u64 flags, u64 mode) { return sys_openat(-100, path, flags, mode); }
+u64 sys_truncate(u64 path, u64 size) {
+  if (strnlen((char *)path, PATH_MAX) < PATH_MAX) return done(truncate((char *)path, size));
+  u64 file = sys_openat(-100, path, O_WRONLY, 0);
+  if ((i64)file < 0) return file;
+  u64 result = done(ftruncate((int)file, size));
+  close((int)file);
+  return result;
+}
 
 static u64 device(dev_t it) {
   u64 major = (u32)major(it), minor = (u32)minor(it);
@@ -283,15 +386,16 @@ static u64 give_status(int result, const struct stat *mine, u64 at) {
 static int status_of(u64 directory, u64 path, u64 flags, struct stat *mine) {
   if (!*(char *)path && flags & EMPTY_PATH)
     return (int)directory == -100 ? stat(".", mine) : fstat((int)directory, mine);
-  return fstatat(folder(directory), (char *)path, mine, at_flags(flags));
+  PLACE(at);
+  return find(&at, directory, path) < 0 ? -1 : status_at(&at, mine, at_flags(flags));
 }
 u64 sys_fstat(u64 file, u64 at) { struct stat mine; return give_status(fstat((int)file, &mine), &mine, at); }
-u64 sys_stat(u64 path, u64 at) { struct stat mine; return give_status(stat((char *)path, &mine), &mine, at); }
-u64 sys_lstat(u64 path, u64 at) { struct stat mine; return give_status(lstat((char *)path, &mine), &mine, at); }
 u64 sys_newfstatat(u64 directory, u64 path, u64 at, u64 flags) {
   struct stat mine;
   return give_status(status_of(directory, path, flags, &mine), &mine, at);
 }
+u64 sys_stat(u64 path, u64 at) { return sys_newfstatat(-100, path, at, 0); }
+u64 sys_lstat(u64 path, u64 at) { return sys_newfstatat(-100, path, at, NO_FOLLOW); }
 
 struct linux_time { i64 seconds; u32 nanoseconds, gap; };
 struct linux_statx {
@@ -319,20 +423,22 @@ u64 sys_statx(u64 directory, u64 path, u64 flags, u64 mask, u64 at) {
   return 0;
 }
 
-u64 sys_faccessat(u64 directory, u64 path, u64 mode) {
-  return done(faccessat(folder(directory), (char *)path, (int)mode, 0));
-}
 u64 sys_faccessat2(u64 directory, u64 path, u64 mode, u64 flags) {
-  return done(faccessat(folder(directory), (char *)path, (int)mode, at_flags(flags) | (flags & 0x200 ? AT_EACCESS : 0)));
+  PLACE(at);
+  if (find(&at, directory, path) < 0) return failed();
+  return done(faccessat(at.folder, at.path, (int)mode, at_flags(flags) | (flags & 0x200 ? AT_EACCESS : 0)));
 }
-u64 sys_access(u64 path, u64 mode) { return done(access((char *)path, (int)mode)); }
+u64 sys_faccessat(u64 directory, u64 path, u64 mode) { return sys_faccessat2(directory, path, mode, 0); }
+u64 sys_access(u64 path, u64 mode) { return sys_faccessat2(-100, path, mode, 0); }
 
 // The program's own file has a link there.
 static i64 own_path(char *buffer, u64 size);
 u64 sys_readlinkat(u64 directory, u64 path, u64 buffer, u64 size) {
   if (!(u32)size) return fail(L_EINVAL);
   if (!strcmp((char *)path, "/proc/self/exe")) return own_path((char *)buffer, (u32)size);
-  return done(readlinkat(folder(directory), (char *)path, (char *)buffer, (u32)size));
+  PLACE(at);
+  if (find(&at, directory, path) < 0) return failed();
+  return done(readlinkat(at.folder, at.path, (char *)buffer, (u32)size));
 }
 u64 sys_readlink(u64 path, u64 buffer, u64 size) { return sys_readlinkat(-100, path, buffer, size); }
 int _NSGetExecutablePath(char *buffer, u32 *size);
@@ -347,7 +453,7 @@ static i64 own_path(char *buffer, u64 size) {
 }
 
 u64 sys_getcwd(u64 buffer, u64 size) {
-  char path[PATH_MAX];
+  char path[4096];
   if (!getcwd(path, sizeof path)) return failed();
   u64 length = strlen(path) + 1;
   if (length > size) return fail(L_ERANGE);
@@ -358,10 +464,22 @@ u64 sys_getcwd(u64 buffer, u64 size) {
 // Each entry loses two bytes, and moves to the front of the same buffer.
 static u64 entries(u64 file, u64 at, u64 size, int is_old) {
   ptr buffer = (ptr)at;
+  struct dirent next;
   for (;;) {
-    off_t base;
-    i64 bytes = __getdirentries64((int)file, buffer, (u32)size, &base);
-    if (bytes <= 0) return done(bytes);
+    off_t base, start = lseek((int)file, 0, SEEK_CUR);
+    u64 header = offsetof(struct dirent, d_name);
+    if (size >= header) memset(buffer, 0, header);
+    i64 bytes = size < header ? 0 : __getdirentries64((int)file, buffer, (u32)size, &base);
+    if (bytes < 0) return failed();
+    if (!bytes || !((struct dirent *)buffer)->d_reclen) {
+      // This is the end, or the next entry is too large for the buffer. For that, macOS 15 gives a size but no
+      // entry, and goes on to the one after it.
+      if (size >= sizeof next) return bytes ? fail(L_EINVAL) : 0;
+      if (lseek((int)file, start, SEEK_SET) < 0) return failed();
+      bytes = __getdirentries64((int)file, &next, sizeof next, &base);
+      if (bytes <= 0) return done(bytes);
+      return lseek((int)file, start, SEEK_SET) < 0 ? failed() : fail(L_EINVAL);
+    }
     u64 to = 0;
     for (u64 from = 0; from < (u64)bytes;) {
       struct dirent *it = (struct dirent *)(buffer + from);
@@ -387,52 +505,129 @@ static u64 entries(u64 file, u64 at, u64 size, int is_old) {
 u64 sys_getdents64(u64 file, u64 at, u64 size) { return entries(file, at, size, 0); }
 u64 sys_getdents(u64 file, u64 at, u64 size) { return entries(file, at, size, 1); }
 
+// Whether the second place, after `find_end`, is anywhere below the folder at the first.
+static int is_below(struct place *above, struct place *it) {
+  struct stat top, mine, last = {0};
+  char parent[PATH_MAX] = ".";
+  char *end = strrchr(it->path, '/');
+  if (end) {
+    memcpy(parent, it->path, end + 1 - it->path);
+    parent[end + 1 - it->path] = 0;
+  }
+  if (status_at(above, &top, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISDIR(top.st_mode)) return 0;
+  int at = openat(it->folder, parent, O_SEARCH | O_DIRECTORY | O_CLOEXEC), is_found = 0;
+  while (at >= 0 && !fstat(at, &mine)) {
+    is_found = mine.st_dev == top.st_dev && mine.st_ino == top.st_ino;
+    // The root is its own parent.
+    if (is_found || (mine.st_dev == last.st_dev && mine.st_ino == last.st_ino)) break;
+    last = mine;
+    int next = openat(at, "..", O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+    close(at);
+    at = next;
+  }
+  if (at >= 0) close(at);
+  return is_found;
+}
+
 u64 sys_renameat2(u64 from_folder, u64 from, u64 to_folder, u64 to, u64 flags) {
   if ((u32)flags > 2) return fail(L_EINVAL);
   u32 mine = (u32)flags == 1 ? RENAME_EXCL : (u32)flags == 2 ? RENAME_SWAP : 0;
-  return done(renameatx_np(folder(from_folder), (char *)from, folder(to_folder), (char *)to, mine));
+  PLACE(old);
+  PLACE(new);
+  if (find_end(&old, from_folder, from) < 0) return failed();
+  if (is_empty(from) || is_empty(to)) return fail(L_ENOENT);
+  if (find_end(&new, to_folder, to) < 0) return failed();
+  if (old.is_dots) return fail(L_EBUSY);
+  if (new.is_dots) return fail(mine == RENAME_EXCL ? L_EEXIST : L_EBUSY);
+  u32 kind = kind_at(&old);
+  if (!kind) return failed();
+  // These are Linux's checks, in its order. macOS makes its own again, at the moment of the change.
+  u32 other = mine || old.has_slash || new.has_slash ? kind_at(&new) : 0;
+  if (mine == RENAME_SWAP && !other) return failed();
+  if (mine == RENAME_EXCL && other) return fail(L_EEXIST);
+  u64 error = fail(L_ENOTDIR);
+  if (!(old.has_slash && kind != S_IFDIR) && !(new.has_slash && (mine == RENAME_SWAP ? other : kind) != S_IFDIR)) {
+    if (!renameatx_np(old.folder, old.path, new.folder, new.path, mine)) return 0;
+    error = failed();
+  }
+  if (is_below(&old, &new)) return fail(L_EINVAL);
+  if (is_below(&new, &old)) return fail(mine == RENAME_SWAP ? L_EINVAL : L_ENOTEMPTY);
+  return error;
 }
 u64 sys_renameat(u64 from_folder, u64 from, u64 to_folder, u64 to) {
   return sys_renameat2(from_folder, from, to_folder, to, 0);
 }
-u64 sys_rename(u64 from, u64 to) { return done(rename((char *)from, (char *)to)); }
+u64 sys_rename(u64 from, u64 to) { return sys_renameat2(-100, from, -100, to, 0); }
 
 u64 sys_unlinkat(u64 directory, u64 path, u64 flags) {
-  if (flags & 0x200) return done(unlinkat(folder(directory), (char *)path, AT_REMOVEDIR));
-  if (!unlinkat(folder(directory), (char *)path, 0)) return 0;
-  u64 result = failed();
-  struct stat it;
-  // Linux has its own error for a directory.
-  if (result == fail(L_EPERM) && !fstatat(folder(directory), (char *)path, &it, AT_SYMLINK_NOFOLLOW) && S_ISDIR(it.st_mode))
-    return fail(L_EISDIR);
-  return result;
+  PLACE(at);
+  int is_folder = (flags & 0x200) != 0;
+  if (find_end(&at, directory, path) < 0) return failed();
+  if (at.is_dots) return fail(is_folder ? at.is_dots : L_EISDIR);
+  if (!is_folder && !at.has_slash && !unlinkat(at.folder, at.path, 0)) return 0;
+  u32 kind = kind_at(&at);
+  if (!kind) return failed();
+  if (kind == S_IFDIR && !is_folder) return fail(L_EISDIR);
+  if (kind != S_IFDIR && (is_folder || at.has_slash)) return fail(L_ENOTDIR);
+  return done(unlinkat(at.folder, at.path, is_folder ? AT_REMOVEDIR : 0));
 }
 u64 sys_unlink(u64 path) { return sys_unlinkat(-100, path, 0); }
-u64 sys_rmdir(u64 path) { return done(rmdir((char *)path)); }
-u64 sys_mkdirat(u64 directory, u64 path, u64 mode) { return done(mkdirat(folder(directory), (char *)path, (mode_t)mode)); }
-u64 sys_mkdir(u64 path, u64 mode) { return done(mkdir((char *)path, (mode_t)mode)); }
-u64 sys_linkat(u64 from_folder, u64 from, u64 to_folder, u64 to, u64 flags) {
-  return done(linkat(folder(from_folder), (char *)from, folder(to_folder), (char *)to, at_flags(flags)));
+u64 sys_rmdir(u64 path) { return sys_unlinkat(-100, path, 0x200); }
+
+// Finds a name for something new. Gives 0, or an error.
+static u64 find_new(struct place *it, u64 directory, u64 path, int is_folder) {
+  if (is_empty(path)) return fail(L_ENOENT);
+  if (find_end(it, directory, path) < 0) return failed();
+  if (it->is_dots || kind_at(it)) return fail(L_EEXIST);
+  return errno != ENOENT ? failed() : it->has_slash && !is_folder ? fail(L_ENOENT) : 0;
 }
-// Linux's links to a symbolic link itself.
+u64 sys_mkdirat(u64 directory, u64 path, u64 mode) {
+  PLACE(at);
+  u64 error = find_new(&at, directory, path, 1);
+  return error ? error : done(mkdirat(at.folder, at.path, (mode_t)mode));
+}
+u64 sys_mkdir(u64 path, u64 mode) { return sys_mkdirat(-100, path, mode); }
+// A link to a symbolic link is one to the link itself, unless a flag says otherwise.
+u64 sys_linkat(u64 from_folder, u64 from, u64 to_folder, u64 to, u64 flags) {
+  PLACE(old);
+  PLACE(new);
+  struct stat mine;
+  if (find(&old, from_folder, from) < 0 || status_at(&old, &mine, flags & 0x400 ? 0 : AT_SYMLINK_NOFOLLOW) < 0) return failed();
+  u64 error = find_new(&new, to_folder, to, 0);
+  return error ? error : done(linkat(old.folder, old.path, new.folder, new.path, at_flags(flags)));
+}
 u64 sys_link(u64 from, u64 to) { return sys_linkat(-100, from, -100, to, 0); }
 u64 sys_symlinkat(u64 target, u64 directory, u64 path) {
-  return done(symlinkat((char *)target, folder(directory), (char *)path));
+  PLACE(at);
+  if (is_empty(target)) return fail(L_ENOENT);
+  u64 error = find_new(&at, directory, path, 0);
+  return error ? error : done(symlinkat((char *)target, at.folder, at.path));
 }
-u64 sys_symlink(u64 target, u64 path) { return done(symlink((char *)target, (char *)path)); }
-u64 sys_chmod(u64 path, u64 mode) { return done(chmod((char *)path, (mode_t)mode)); }
+u64 sys_symlink(u64 target, u64 path) { return sys_symlinkat(target, -100, path); }
 u64 sys_fchmod(u64 file, u64 mode) { return done(fchmod((int)file, (mode_t)mode)); }
 u64 sys_fchmodat2(u64 directory, u64 path, u64 mode, u64 flags) {
-  return done(fchmodat(folder(directory), (char *)path, (mode_t)mode, at_flags(flags)));
+  PLACE(at);
+  return find(&at, directory, path) < 0 ? failed() : done(fchmodat(at.folder, at.path, (mode_t)mode, at_flags(flags)));
 }
 u64 sys_fchmodat(u64 directory, u64 path, u64 mode) { return sys_fchmodat2(directory, path, mode, 0); }
-u64 sys_chown(u64 path, u64 user, u64 group) { return done(chown((char *)path, (uid_t)user, (gid_t)group)); }
-u64 sys_lchown(u64 path, u64 user, u64 group) { return done(lchown((char *)path, (uid_t)user, (gid_t)group)); }
+u64 sys_chmod(u64 path, u64 mode) { return sys_fchmodat2(-100, path, mode, 0); }
 u64 sys_fchown(u64 file, u64 user, u64 group) { return done(fchown((int)file, (uid_t)user, (gid_t)group)); }
 u64 sys_fchownat(u64 directory, u64 path, u64 user, u64 group, u64 flags) {
-  return done(fchownat(folder(directory), (char *)path, (uid_t)user, (gid_t)group, at_flags(flags)));
+  PLACE(at);
+  return find(&at, directory, path) < 0 ? failed() : done(fchownat(at.folder, at.path, (uid_t)user, (gid_t)group, at_flags(flags)));
 }
-u64 sys_chdir(u64 path) { return done(chdir((char *)path)); }
+u64 sys_chown(u64 path, u64 user, u64 group) { return sys_fchownat(-100, path, user, group, 0); }
+u64 sys_lchown(u64 path, u64 user, u64 group) { return sys_fchownat(-100, path, user, group, NO_FOLLOW); }
+u64 sys_chdir(u64 path) {
+  PLACE(at);
+  if (find(&at, -100, path) < 0) return failed();
+  if (at.opened < 0) return done(chdir(at.path));
+  int next = openat(at.folder, at.path, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+  if (next < 0) return failed();
+  u64 result = done(fchdir(next));
+  close(next);
+  return result;
+}
 u64 sys_fchdir(u64 file) { return done(fchdir((int)file)); }
 u64 sys_umask(u64 mask) { return umask((mode_t)mask); }
 
@@ -446,7 +641,8 @@ u64 sys_utimensat(u64 directory, u64 path, u64 times, u64 flags) {
     mine = both;
   }
   if (!path || (!*(char *)path && flags & EMPTY_PATH)) return done(futimens((int)directory, mine));
-  return done(utimensat(folder(directory), (char *)path, mine, at_flags(flags)));
+  PLACE(at);
+  return find(&at, directory, path) < 0 ? failed() : done(utimensat(at.folder, at.path, mine, at_flags(flags)));
 }
 
 // ---- Sockets
@@ -828,8 +1024,13 @@ u64 sys_signalfd4(u64 file, u64 set, u64 size, u64 flags) {
   pthread_t thread;
   // It can't change the signals of a descriptor that it made before.
   if ((int)file != -1) return fail(L_EOPNOTSUPP);
+  if (pipe(ends) < 0) return failed();
   struct watch *it = malloc(sizeof *it);
-  if (!it || pipe(ends) < 0) return failed();
+  if (!it) {
+    close(ends[0]);
+    close(ends[1]);
+    return fail(L_ENOMEM);
+  }
   set_up(ends[0], flags);
   set_up(ends[1], 02000000);
   *it = (struct watch){signals_in(set), ends[1]};

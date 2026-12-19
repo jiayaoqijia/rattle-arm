@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-only
 
 // What the C that mirc writes relies on: names for the types, MIR's operators that C lacks, and the
 // runtime's routines. `logic/semantics` defines each operator, under the same or a similar name.

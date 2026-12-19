@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 # antt and the facade over it as a static library, which build.sh links with the compiler. It is
 # bootstrap/image's manifest, but for macOS's own libc and antt's usual allocator. build.sh puts it beside

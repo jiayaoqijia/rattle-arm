@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![targets("x86_64-linux")]
+
+/// The larger of two numbers, which the contract says exactly.
+#[total]
+fn larger(a: u32, b: u32) -> u32
+    ensures { result ≡ max a b }
+{
+    if a < b { b } else { a }
+}
+
+#[unconfined]
+fn main() {
+    println!("the larger is {}", larger(3, 42));
+}

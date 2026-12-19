@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+load("//tests:defs.bzl", "program_test")
+
+# The program that the README at the root of this repository shows.
+program_test(
+    name = "example",
+    output = "expected.txt",
+    deps = ["//library/std"],
+)

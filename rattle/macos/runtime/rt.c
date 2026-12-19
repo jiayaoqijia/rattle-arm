@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-only
 
 // The runtime of a program that mirc compiled, on macOS: starting, aborting, memory, threads and SHA-256.
 // `compiler/backend/runtime` is the one for x86-64 Linux, whose behaviour this follows.

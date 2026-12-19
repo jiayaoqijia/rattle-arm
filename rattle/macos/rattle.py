@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """Builds, runs and proves Rattle crates on an Apple silicon Mac, without Bazel.
 
@@ -20,6 +20,7 @@ A verdict is about the program's MIR, under the model of Linux on x86-64. No the
 executable: macos/mirc, clang, macos/runtime and macOS are trusted to run that MIR as the model says.
 """
 
+import collections
 import concurrent.futures
 import fcntl
 import hashlib
@@ -253,6 +254,8 @@ class Build:
         if not self.compiler.exists():
             raise Failure(f"{self.compiler} doesn't exist; macos/build.sh makes it")
         self.lock, self.futures, self.hashes, self.packages = threading.Lock(), {}, {}, {}
+        # One lock for each output, since two tests may share a program.
+        self.making = collections.defaultdict(threading.Lock)
         # Two builds at once would replace each other's files, as with different compilers. This is held until
         # the process ends or becomes the program that it built.
         NATIVE.mkdir(parents=True, exist_ok=True)
@@ -374,6 +377,12 @@ class Build:
     def step(self, output, command, files, keys, others=(), is_proof=False, note=None):
         """Runs a step if its output isn't there for the same command, files and earlier steps. Gives its key."""
         output = pathlib.Path(output)
+        with self.lock:
+            making = self.making[output]
+        with making:
+            return self.step_now(output, command, files, keys, others, is_proof, note)
+
+    def step_now(self, output, command, files, keys, others, is_proof, note):
         about = [[str(it) for it in command], [(str(it), self.hash(it)) for it in files], list(keys), self.hash(command[0])]
         key = hashlib.sha256(json.dumps(about).encode()).hexdigest()
         record = output.with_name(output.name + ".key")
@@ -441,6 +450,9 @@ class Build:
         if mir is None:
             keys = [self.compile(it)["mir"] for it in crates]
             mir = [f"{it.out}.mir" for it in crates]
+            # mirc assumes what the next step on Linux checks, such as that no type contains itself.
+            for it in crates:
+                self.bodies(it)
         else:
             keys, mir = [key], [mir]
         executable = crate.out.with_name(crate.out.name + (".verified" if key else ".unproved"))
@@ -452,7 +464,8 @@ class Build:
         script = 'set -e; rm -rf "$1"; mkdir -p "$1"; "$2" "${@:5:$4}"; bash "$3" "$1" "$0" "${@:5+$4}"; rm -rf "$1"'
         what = ["program", folder, *mir] if key else ["crate", crate.short, folder, *mir]
         command = ["/bin/bash", "-c", script, executable, folder, self.mirc, HERE / "compile-c.sh", len(what), *what, *foreign, *self.flags]
-        self.step(executable, command, files, keys)
+        level = os.environ.get("OPTIMIZE")
+        self.step(executable, command, files, [*keys, *([level] if level else [])])
         return executable
 
     def object(self, crate, level):
