@@ -1,0 +1,14 @@
+[package]
+name = "mirc"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Compiles Rattle's MIR to C, for targets that the proved backend doesn't have"
+
+# It uses nothing but the standard library, so that it adds nothing to download or to trust.
+[dependencies]
+
+[profile.release]
+debug = 1
+
+[workspace]

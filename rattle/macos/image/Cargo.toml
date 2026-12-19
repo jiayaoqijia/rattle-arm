@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# antt and the facade over it as a static library, which build.sh links with the compiler. It is
+# bootstrap/image's manifest, but for macOS's own libc and antt's usual allocator. build.sh puts it beside
+# the folders that it names.
+
+cargo-features = ["trim-paths"]
+
+[package]
+name = "antt-facade"
+edition = "2024"
+
+[lib]
+path = "facade/src/lib.rs"
+
+[[example]]
+name = "image"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+antt-elab = { path = "antt/crates/antt-elab" }
+antt-meter = { path = "antt/crates/antt-meter" }
+antt-native = { path = "antt/crates/antt-native" }
+antt-process-sys = { path = "antt/crates/antt-process-sys" }
+antt-terms = { path = "antt/crates/antt-terms" }
+antt-text = { path = "antt/crates/antt-text" }
+
+[dev-dependencies]
+mimalloc = { version = "0.1.52", features = ["no_thp"] }
+
+[workspace]
+exclude = ["antt"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+trim-paths = "all"
+# antt requires these two of any workspace that links it.
+overflow-checks = true
+package.antt-appendvec.debug-assertions = true

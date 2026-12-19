@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+
+"""Builds the programs of `program_test` rules for macOS, runs them, and checks their status and output.
+
+    programs.py [--compiler FILE] [--jobs N] [PACKAGE...]
+    programs.py --linux [--build-only] [--prebuilt FOLDER] [--hashes FILE] ...
+
+A PACKAGE is a folder with a BUILD.bazel, or one that has some below it. The default is all of tests/.
+
+With --linux, it builds them for x86-64 Linux with the compiler's own backend. Run it on a Mac with --build-only
+and --hashes, and on Linux with a compiler from there, to see that the two write the same bytes. --prebuilt runs
+the programs that the other built, from a copy of its build/native/out.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import rattle  # noqa: E402
+from rattle import ROOT, Failure  # noqa: E402
+
+
+# Tests that can't pass here, with the reason. They still run, and a failure counts as `known`.
+STACKS = "it needs stacks of Linux's size, and these are larger, as clang's frames differ"
+LINUX = "it needs what only Linux has: "
+NESTED = "it needs copies for exponentially many types, where the proved backend shares one"
+KNOWN = {
+    "//tests/config:in_main_overflows": STACKS,
+    "//tests/config:in_main_overflows_the_default": STACKS,
+    "//tests/config:in_thread_overflows": STACKS,
+    "//tests/config:in_thread_overflows_the_default": STACKS,
+    "//tests/config:deeper_overflows": STACKS,
+    "//tests/config:small_thread": STACKS,
+    "//tests/config:hosted_in_main_overflows": STACKS,
+    "//tests/config:hosted_in_main_overflows_the_default": STACKS,
+    "//tests/config:hosted_in_main_has_no_room_to_start": STACKS,
+    "//tests/config:hosted_in_thread_overflows": STACKS,
+    "//tests/config:hosted_in_thread_overflows_the_default": STACKS,
+    "//tests/config:hosted_deeper_overflows": STACKS,
+    "//tests/config:hosted_small_thread": STACKS,
+    "//tests/config:tables_overflow": NESTED,
+    "//tests/config:tables_fit": NESTED,
+    "//tests/ffi/signals:signals": NESTED,
+    "//tests/ffi/callbacks:callbacks": "its C names x86 registers",
+    "//tests/ffi/environment:cleared": LINUX + "clearenv",
+    "//tests/ffi/environment:replaced": LINUX + "clearenv",
+    "//tests/ffi/late_return:late_return": LINUX + "sem_init",
+    "//tests/ffi/overflow:overflow": "an overflow in C's code ends as one in Rattle's does",
+    "//tests/library/io:extensions": "/dev/null has another number here",
+    "//tests/library/paths:tree": "it has a file name that isn't UTF-8, and APFS refuses those",
+    "//tests/programs/linux/others:others": LINUX + "tee and splice",
+}
+
+
+def why_skipped(build, package, test, for_linux=False):
+    options = test["options"]
+    if test["loopback"]:
+        return "it needs a network of its own"
+    if options.get("processor"):
+        return "it names an x86 processor"
+    crate = build.crate(ROOT, package, test["name"])
+    if any(it.options.get("rust_deps") is not None for it in [crate, *build.below(crate)]):
+        return "it calls Rust"
+    if for_linux and any(it.options.get("cc_deps") is not None for it in [crate, *build.below(crate)]):
+        return "it calls C"
+    if "manual" in options.get("tags", ()):
+        return "it is run by hand"
+    return None
+
+
+def data_file(build, package, name, scratch):
+    """A test's input or expected output, which a simple `genrule` may make."""
+    rule = build.package(ROOT, package).made.get(name)
+    if not rule or rule["srcs"]:
+        return ROOT / package / name
+    folder = scratch.parent / (scratch.name + ".made")
+    folder.mkdir(parents=True, exist_ok=True)
+    command = rule["cmd"]
+    for it in rule["outs"]:
+        command = command.replace(f"$(location {it})", str(folder / it))
+    subprocess.run(["bash", "-c", "set -e; " + command.replace("$$", "$")], check=True)
+    return folder / name
+
+
+def execute(program, test, source, scratch):
+    """Runs a program, and gives its status, its output and its errors."""
+    words = list(test["arguments"]) or [str(scratch)]
+    source = open(source, "rb") if source else subprocess.DEVNULL
+    # macOS refuses some of Linux's limits, and the runtime chooses its stacks itself.
+    limits = "".join(f"ulimit {limit} 2> /dev/null\n" for limit in test["ulimits"])
+    output = scratch / "output"
+    with open(output, "wb") as out, open(scratch / "errors", "wb") as errors:
+        command = ["sh", "-c", limits + 'exec "$0" "$@"', program, *words]
+        running = subprocess.Popen(command, cwd=ROOT, stdin=source, stdout=out, stderr=errors, env={**os.environ, **test["variables"]})
+        try:
+            if test["signal"]:
+                while output.stat().st_size == 0 and running.poll() is None:
+                    time.sleep(0.01)
+                running.send_signal(getattr(signal, f"SIG{test['signal']}", None) or int(test["signal"]))
+            status = running.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            running.kill()
+            running.wait()
+            raise Failure("it runs for over 2 minutes")
+    return (128 - status if status < 0 else status), output.read_bytes(), (scratch / "errors").read_text(errors="replace")
+
+
+def build_for_linux(build, package, test, options):
+    if options.prebuilt:
+        return options.prebuilt.resolve() / package / (test["name"] + ".linux")
+    return build.cross(build.crate(ROOT, package, test["name"]), "-O3" if test["options"].get("o3") else "")
+
+
+def run_test(build, package, test, scratch, program):
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    source = data_file(build, package, test["input"], scratch) if test["input"] else None
+    status, found, errors = execute(program, test, source, scratch)
+    expected = data_file(build, package, test["output"], scratch).read_bytes() if test["output"] else b""
+    problems = []
+    if status != test["status"]:
+        problems.append(f"status {status}, not {test['status']}; {errors[:300].strip()}")
+    if found != expected:
+        at = next((i for i, (a, b) in enumerate(zip(found, expected)) if a != b), min(len(found), len(expected)))
+        around = slice(max(0, at - 20), at + 40)
+        problems.append(f"output differs at byte {at}: {found[around]!r}, not {expected[around]!r}")
+    if problems:
+        raise Failure("; ".join(problems))
+    shutil.rmtree(scratch)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--compiler", default=rattle.NATIVE / "rattle", type=pathlib.Path)
+    parser.add_argument("--jobs", default=os.cpu_count() or 4, type=int)
+    parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--prebuilt", type=pathlib.Path)
+    parser.add_argument("--hashes", type=pathlib.Path)
+    parser.add_argument("packages", nargs="*", default=["tests"])
+    options = parser.parse_args()
+    os.environ["JOBS"] = "2"
+
+    build = rattle.Build(options.compiler.resolve())
+    # Some tests' helpers switch stacks with functions that Apple has deprecated.
+    build.flags = ["-D_XOPEN_SOURCE=600", "-D_DARWIN_C_SOURCE", "-Wno-deprecated-declarations"]
+    tests = []
+    for start in options.packages:
+        for file in sorted((ROOT / start).rglob("BUILD.bazel")):
+            package = str(file.parent.relative_to(ROOT))
+            try:
+                tests += [(package, it) for it in build.package(ROOT, package).programs]
+            except Exception as why:
+                print(f"UNREAD  //{package}: {why}")
+
+    hashes = {}
+
+    def run(it):
+        package, test = it
+        skipped = why_skipped(build, package, test, options.linux)
+        if skipped:
+            return "skipped", skipped
+        try:
+            if options.linux:
+                program = build_for_linux(build, package, test, options)
+            else:
+                program = build.program(build.crate(ROOT, package, test["name"]))
+            hashes[f"//{package}:{test['name']}"] = build.hash(program)
+            if not options.build_only:
+                run_test(build, package, test, rattle.NATIVE / "scratch" / package.replace("/", "_") / test["name"], program)
+            return "ok", ""
+        except Exception as why:
+            known = None if options.linux else KNOWN.get(f"//{package}:{test['name']}")
+            if known:
+                return "known", known
+            return "FAILED", str(why) if isinstance(why, Failure) else f"{type(why).__name__}: {why}"
+
+    counts = {"ok": 0, "skipped": 0, "known": 0, "FAILED": 0}
+    with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
+        for (package, test), (kind, why) in zip(tests, pool.map(run, tests)):
+            counts[kind] += 1
+            if why:
+                print(f"{kind:8}//{package}:{test['name']}: {why}", flush=True)
+    if options.hashes:
+        options.hashes.write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())))
+    print(", ".join(f"{count} {kind}" for kind, count in counts.items()))
+    return counts["FAILED"] > 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,3 +8,5 @@ Rattle is a Rust-like language whose contracts and proofs are written in AnTT, a
 | AnTT definitions or proofs (`.antt` files) | [skills/antt/SKILL.md](skills/antt/SKILL.md) |
 
 The compiler has to be [built from source](rattle/README.md#building-from-source) first, which takes hours. Check for `rattle/build/rattle` before you start that.
+
+On an Apple silicon Mac, the compiler is `rattle/build/native/rattle`, and [rattle/macos/rattle.py](rattle/macos/README.md) takes the place of Bazel: `rattle.py check //PACKAGE:NAME` is what `bazel run //PACKAGE:NAME.dev` is on Linux.
