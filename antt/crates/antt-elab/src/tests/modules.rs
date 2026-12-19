@@ -16145,7 +16145,8 @@ fn a_name_that_cannot_be_read_by_eye_is_an_error_not_a_skip() {
             "a character that does not show is printed: {e:?}"
         );
     }
-    #[cfg(unix)]
+    // (macOS makes no file with such a name)
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStrExt;
         let tree = Tree::new("bytes", &[("src/Two.antt", two)]);
