@@ -70,6 +70,7 @@ class Package:
     def __init__(self, workspace, folder):
         self.folder = workspace / folder
         self.crates, self.programs, self.c, self.logics, self.made, self.aliases = {}, [], {}, {}, {}, {}
+        self.unit_tests, self.error_tests, self.file_tests = [], [], []
         file = self.folder / "BUILD.bazel"
         if not file.exists():
             raise Failure(f"{self.folder} has no BUILD.bazel")
@@ -77,6 +78,10 @@ class Package:
         self.names = names = Names(
             load=self.load,
             alias=self.alias,
+            rattle_test=self.unit_test,
+            printed_crate=self.printed_crate,
+            runfile=lambda path: path,
+            errors_test=lambda **test: self.error_tests.append(test),
             rattle_library=self.library,
             rattle_binary=self.binary,
             program_test=self.program,
@@ -115,13 +120,44 @@ class Package:
 
     def library(self, name, deps=(), uses_core=True, **options):
         core = ["@rattle//library/core"] if uses_core else []
-        self.crates[name] = {**options, "root": self.root("src/lib", options), "deps": core + list(deps), "is_program": False}
+        self.add(name, {**options, "root": self.root("src/lib", options), "deps": core + list(deps), "is_program": False})
 
     def binary(self, name, deps=(), **options):
         deps = ["@rattle//library/core", *deps]
-        self.crates[name] = {**options, "root": self.root("src/main", options), "deps": deps, "is_program": True}
+        self.add(name, {**options, "root": self.root("src/main", options), "deps": deps, "is_program": True})
+
+    def add(self, name, options):
+        """Adds a crate, and NAME.tests, which is the same one with its tests."""
+        own = {"keeps_tests": True, "is_program": False, "sliced": False}
+        own["deps"] = options["deps"] + list(options.pop("test_deps", ()))
+        own["unproved"] = [*options.get("unproved", ()), *options.pop("unproved_tests", ())]
+        self.crates[name] = options
+        self.crates[name + ".tests"] = {**options, **own}
+
+    def printed_crate(self, name, deps, **options):
+        """Declares a crate whose text AnTT computes, which the bootstrap writes to a folder of its own."""
+        root = ROOT / "build" / self.folder.relative_to(ROOT) / "src/lib.rt"
+        if not root.exists():
+            raise Failure(f"{root} doesn't exist; macos/build.sh makes it")
+        self.library(name, deps, root=str(root), logic=options["logic"])
+
+    def unit_test(self, name, crate, args=(), **options):
+        """Declares the two programs that run a crate's tests, as `rattle_test` does."""
+        repository, slashes, rest = crate.rpartition("//")
+        folder, colon, own = rest.partition(":")
+        crate = repository + slashes + folder + ":" + (own or folder.rsplit("/", 1)[-1]) + ".tests"
+        harnesses = []
+        for suffix, root in (("_harness", "plain"), ("_io_harness", "with_io")):
+            harnesses.append(name.replace(".", "_") + suffix)
+            options["root"] = f"//bazel/harness:{root}.rt"
+            self.crates[harnesses[-1]] = {**options, "deps": ["@rattle//library/core", crate, "@rattle//library/std"], "is_program": True}
+        self.unit_tests.append({"name": name, "crate": crate, "harnesses": harnesses, "arguments": args, "options": options})
 
     def program(self, name, status=0, input=None, output=None, arguments=(), variables=None, signal=None, loopback=False, ulimits=("-s 8192",), **options):
+        if "program" in options:
+            # Another rule of this name, in compiler/typeck/tests, runs a program from elsewhere on some files.
+            self.file_tests.append({"name": name, "program": options["program"], "arguments": options.get("args", ())})
+            return
         for of_test in ("interpret", "optimize_too"):
             options.pop(of_test, None)
         self.binary(name, **options)
@@ -188,7 +224,7 @@ class Crate:
             words += ["--edition", f"{self.short}/{options['crate_edition']}"]
         for variable, value in options.get("crate_env", {}).items():
             words += ["--env", f"{self.short}/{variable}={value}"]
-        return words
+        return words + (["--tests"] if options.get("keeps_tests") else [])
 
     def sources(self):
         """All that its compilation may read: its package's src/, its root's folder and its `srcs`."""
@@ -372,7 +408,7 @@ class Build:
             interfaces += ["--interface", f"{it.out}.interface", "--codegen-interface", f"{it.out}.codegen-interface"]
             keys += [below["interface"], below["codegen-interface"]]
         files, made = crate.sources(), {}
-        for step in ("interface", "codegen-interface", "mir"):
+        for step in ("interface", "codegen-interface", "mir", *(["test-list"] if crate.options.get("keeps_tests") else [])):
             command = [self.compiler, step, *crate.words(), "--library-crates", ",".join(LIBRARY)]
             made[step] = self.step(f"{crate.out}.{step}", [*command, "--output", f"{crate.out}.{step}", *interfaces, crate.root()], files, keys)
         return made

@@ -64,10 +64,11 @@ rattle/macos/tests/programs.py                    # every `program_test`, native
 rattle/macos/tests/programs.py tests/library      # some of them
 rattle/macos/tests/programs.py --proved --jobs 3  # those with proofs, each after its own verdict
 rattle/macos/tests/programs.py --loopback         # those that want a network of their own, on this machine's
+rattle/macos/tests/others.py                      # the compiler's unit tests, and the errors that it has to report
 (cd rattle/macos/mirc && cargo test)
 ```
 
-A test that can't pass here is listed in `tests/programs.py` with the reason, and counts as `known`. Tests for a network of their own, an x86 processor or Rust are skipped.
+A test that can't pass here is listed in `tests/programs.py` with the reason, and counts as `known`. Tests for a network of their own, an x86 processor or Rust are skipped. No script here runs the `theorem_test` and `logic_test` rules, which are nearly all about the compiler's own proofs: those add to the logic, so prove them on Linux.
 
 To test what a Mac compiles for Linux, build the programs with `programs.py --linux --build-only`, copy `rattle/build/native/out` to a Linux machine, and run `programs.py --linux --prebuilt FOLDER` there. With `--hashes FILE`, it writes down the hash of each executable, to compare with those of a compiler on Linux.
 
