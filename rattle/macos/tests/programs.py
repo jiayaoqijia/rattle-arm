@@ -4,7 +4,11 @@
 """Builds the programs of `program_test` rules for macOS, runs them, and checks their status and output.
 
     programs.py [--compiler FILE] [--jobs N] [PACKAGE...]
+    programs.py --proved ...
     programs.py --linux [--build-only] [--prebuilt FOLDER] [--hashes FILE] ...
+
+With --proved, it gets each program's verdict first, and runs the MIR that this proved. Programs that say
+`proved = False` or call foreign code are skipped.
 
 With --loopback, it runs only the tests that want a network of their own, one at a time on this machine's.
 
@@ -64,18 +68,26 @@ KNOWN = {
 }
 
 
-def why_skipped(build, package, test, for_linux, on_loopback):
+# What `rattle.py verdict` says of programs that it can't prove, though Linux can.
+NO_VERDICT = {
+    "can't hold an `asm fn`'s machine code": "it has x86 machine code",
+    "adds to the logic": "it adds to the logic",
+}
+NOT_ASKED_FOR = ("it needs no network", "it has no proofs")
+
+
+def why_skipped(build, package, test, asked):
     options = test["options"]
-    if test["loopback"] != on_loopback:
-        if on_loopback:
-            return "it needs no network"
-        return "it needs a network of its own"
+    if test["loopback"] != asked.loopback:
+        return NOT_ASKED_FOR[0] if asked.loopback else "it needs a network of its own"
+    if asked.proved and not options.get("proved", True):
+        return NOT_ASKED_FOR[1]
     if options.get("processor"):
         return "it names an x86 processor"
     crate = build.crate(ROOT, package, test["name"])
     if any(it.options.get("rust_deps") is not None for it in [crate, *build.below(crate)]):
         return "it calls Rust"
-    if for_linux and any(it.options.get("cc_deps") is not None for it in [crate, *build.below(crate)]):
+    if (asked.linux or asked.proved) and any(it.options.get("cc_deps") is not None for it in [crate, *build.below(crate)]):
         return "it calls C"
     if "manual" in options.get("tags", ()):
         return "it is run by hand"
@@ -150,6 +162,7 @@ def main():
     parser.add_argument("--jobs", default=os.cpu_count() or 4, type=int)
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--loopback", action="store_true")
+    parser.add_argument("--proved", action="store_true")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--prebuilt", type=pathlib.Path)
     parser.add_argument("--hashes", type=pathlib.Path)
@@ -174,12 +187,14 @@ def main():
 
     def run(it):
         package, test = it
-        skipped = why_skipped(build, package, test, options.linux, options.loopback)
+        skipped = why_skipped(build, package, test, options)
         if skipped:
             return "skipped", skipped
         try:
             if options.linux:
                 program = build_for_linux(build, package, test, options)
+            elif options.proved:
+                program = build.verdict(build.crate(ROOT, package, test["name"]))
             else:
                 program = build.program(build.crate(ROOT, package, test["name"]))
             hashes[f"//{package}:{test['name']}"] = build.hash(program)
@@ -188,6 +203,8 @@ def main():
             return "ok", ""
         except Exception as why:
             known = None if options.linux else KNOWN.get(f"//{package}:{test['name']}")
+            if options.proved:
+                known = known or next((it for words, it in NO_VERDICT.items() if words in str(why)), None)
             if known:
                 return "known", known
             return "FAILED", str(why) if isinstance(why, Failure) else f"{type(why).__name__}: {why}"
@@ -196,7 +213,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for (package, test), (kind, why) in zip(tests, pool.map(run, tests)):
             counts[kind] += 1
-            if why and why != "it needs no network":
+            if why and why not in NOT_ASKED_FOR:
                 print(f"{kind:8}//{package}:{test['name']}: {why}", flush=True)
     if options.hashes:
         options.hashes.write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())))

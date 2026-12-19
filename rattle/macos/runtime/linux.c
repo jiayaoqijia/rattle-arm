@@ -815,8 +815,6 @@ struct watch { sigset_t set; int to; };
 static void *watch_signals(void *it) {
   struct watch watch = *(struct watch *)it;
   free(it);
-  // The process blocks these only after it has the descriptor, and this thread has to as well.
-  pthread_sigmask(SIG_BLOCK, &watch.set, 0);
   for (int signal; !sigwait(&watch.set, &signal);) {
     // Linux's signalfd_siginfo has the signal's number first.
     u32 record[32] = {0};
@@ -835,8 +833,18 @@ u64 sys_signalfd4(u64 file, u64 set, u64 size, u64 flags) {
   set_up(ends[0], flags);
   set_up(ends[1], 02000000);
   *it = (struct watch){signals_in(set), ends[1]};
+  // That thread has to start with all signals blocked, or one that comes before it runs would kill the process.
+  sigset_t all, mask;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &mask);
   int error = pthread_create(&thread, 0, watch_signals, it);
-  if (error) return fail(to_linux_error(error));
+  pthread_sigmask(SIG_SETMASK, &mask, 0);
+  if (error) {
+    free(it);
+    close(ends[0]);
+    close(ends[1]);
+    return fail(to_linux_error(error));
+  }
   pthread_detach(thread);
   return ends[0];
 }

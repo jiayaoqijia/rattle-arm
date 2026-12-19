@@ -2,9 +2,10 @@
 
 //! Reads the `.mir` files that the compiler's `mir` step writes, and those of `verdict --mir`.
 //!
-//! A file is the line `rattle HASH mir`, the versions of what it was made from, the limits, and an encoded
-//! `(Unit, Foreign)`, each with its checksum. The container is `compiler/encoding`'s, and each item is stored as `compiler/mir/src`
-//! says: an enum is the number of its variant and then its fields.
+//! The first is the line `rattle HASH mir`, the versions of what it was made from, the limits, and an encoded
+//! `(Unit, Foreign)`, each with its checksum. The second is the `MirFile` of `compiler/cli/src/mir_file.rt`, a whole
+//! program. The container is `compiler/encoding`'s, and each item is stored as `compiler/mir/src` says: an enum is the
+//! number of its variant and then its fields.
 
 use crate::mir::*;
 use crate::text::Result;
@@ -154,6 +155,28 @@ pub fn read(file: &[u8], program: &mut Program) -> Result<()> {
     input = std::mem::replace(&mut value, input);
     value.end()?;
 
+    unit(&mut input, program)?;
+    // These are the names of foreign functions, which the crossings have too.
+    for _ in 0..input.u32()? {
+        input.text()?;
+    }
+    input.end()
+}
+
+/// Adds the items of a file that a verdict wrote, and gives the program's `main`.
+pub fn read_program(file: &[u8], program: &mut Program) -> Result<Id> {
+    let mut whole = Reader { bytes: file };
+    let mut input = whole.summed(None)?;
+    program.max_type_depth = u32::from_le_bytes(input.array()?);
+    let main = input.u64()?;
+    for _ in 0..input.u32()? {
+        unit(&mut input, program)?;
+    }
+    // What is left are hints for the proved compiler's optimizer.
+    Ok(program.ids.intern(&main.to_string()))
+}
+
+fn unit(input: &mut Reader, program: &mut Program) -> Result<()> {
     for _ in 0..input.u32()? {
         let (id, name) = (input.u64()?, input.text()?);
         let item = input.counted()?;
@@ -164,11 +187,7 @@ pub fn read(file: &[u8], program: &mut Program) -> Result<()> {
         let item = input.counted()?;
         add(program, id, name, item, |it| it.declaration())?;
     }
-    // These are the names of foreign functions, which the crossings have too.
-    for _ in 0..input.u32()? {
-        input.text()?;
-    }
-    input.end()
+    Ok(())
 }
 
 enum Declaration {

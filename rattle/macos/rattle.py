@@ -69,12 +69,14 @@ class Package:
 
     def __init__(self, workspace, folder):
         self.folder = workspace / folder
-        self.crates, self.programs, self.c, self.logics, self.made = {}, [], {}, {}, {}
+        self.crates, self.programs, self.c, self.logics, self.made, self.aliases = {}, [], {}, {}, {}, {}
         file = self.folder / "BUILD.bazel"
         if not file.exists():
             raise Failure(f"{self.folder} has no BUILD.bazel")
         builtins = __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
-        names = Names(
+        self.names = names = Names(
+            load=self.load,
+            alias=self.alias,
             rattle_library=self.library,
             rattle_binary=self.binary,
             program_test=self.program,
@@ -82,7 +84,8 @@ class Package:
             logic=self.logic,
             genrule=self.generated,
             glob=lambda include, exclude=(), **options: matches(self.folder, include, exclude),
-            select=lambda cases: next(iter(cases.values())),
+            # No flag is set, so each choice is the default one.
+            select=lambda cases: cases.get("//conditions:default", next(iter(cases.values()))),
             PANICKED=132,
             OVERFLOWED=133,
             LIMITS=[],
@@ -90,6 +93,20 @@ class Package:
         plain = ("dict", "enumerate", "len", "list", "max", "min", "range", "reversed", "sorted", "str", "tuple", "zip")
         names["__builtins__"] = {key: builtins[key] for key in plain}
         exec(compile(file.read_text(), str(file), "exec"), names)
+
+    def load(self, label, *names, **_):
+        """Reads constants, such as a PROCESSOR, from a .bzl file of Rattle's. The rules are those above."""
+        wanted = [it for it in names if it.isupper() and it not in self.names]
+        if not wanted:
+            return
+        folder, _, file = label.rpartition("//")[2].partition(":")
+        path = (ROOT / folder if "//" in label else self.folder) / file
+        loaded = Names(self.names)
+        exec(compile(path.read_text(), str(path), "exec"), loaded)
+        self.names.update({it: loaded[it] for it in wanted})
+
+    def alias(self, name, actual, **_):
+        self.aliases[name] = actual
 
     def root(self, stem, options):
         if "root" in options:
@@ -235,6 +252,8 @@ class Build:
 
     def crate(self, workspace, package, name):
         read = self.package(workspace, package)
+        if name in read.aliases:
+            return self.crate(*self.resolve(read.aliases[name], workspace, package))
         if name not in read.crates:
             raise Failure(f"no crate //{package}:{name} that this script knows")
         return Crate(workspace, package, name, read.crates[name], read.folder)
@@ -392,8 +411,9 @@ class Build:
         folder = executable.with_name(executable.name + ".c")
 
         # Both steps are one, as only the executable is kept.
-        script = 'set -e; rm -rf "$1"; mkdir -p "$1"; "$2" crate "$3" "$1" "${@:6:$5}"; bash "$4" "$1" "$0" "${@:6+$5}"; rm -rf "$1"'
-        command = ["/bin/bash", "-c", script, executable, folder, self.mirc, crate.short, HERE / "compile-c.sh", len(mir), *mir, *foreign, *self.flags]
+        script = 'set -e; rm -rf "$1"; mkdir -p "$1"; "$2" "${@:5:$4}"; bash "$3" "$1" "$0" "${@:5+$4}"; rm -rf "$1"'
+        what = ["program", folder, *mir] if key else ["crate", crate.short, folder, *mir]
+        command = ["/bin/bash", "-c", script, executable, folder, self.mirc, HERE / "compile-c.sh", len(what), *what, *foreign, *self.flags]
         self.step(executable, command, files, keys)
         return executable
 

@@ -27,13 +27,14 @@ Either way, the last compiler compiles itself again, and the MIR of the two has 
 ```sh
 rattle/macos/rattle.py build //tests/programs/cat         # compile a program, with no proofs
 rattle/macos/rattle.py run hello.rt one two               # compile a file that uses std, and run it
-rattle/macos/rattle.py check //examples/zlib --only crc   # prove a crate as you edit it, like `bazel run TARGET.dev`
+rattle/macos/rattle.py check //examples/zlib/inflate      # prove a crate as you edit it, like `bazel run TARGET.dev`
 rattle/macos/rattle.py verdict //tests/programs/cat       # prove a program and all below it, then compile the proved MIR
+rattle/macos/rattle.py cross //tests/programs/cat         # compile it for x86-64 Linux, with no proofs
 ```
 
-This takes the place of Bazel. It reads `BUILD.bazel` files, also those of your own workspace, but knows only Rattle's rules. A crate with foreign code or with a `logic` of its own gets no verdict from it.
+This takes the place of Bazel. It reads `BUILD.bazel` files, also those of your own workspace, but knows only Rattle's rules, and takes each `select`'s default. A crate with foreign code or with a `logic` of its own gets no verdict from it.
 
-The compiler has its x86-64 backend too, so its `object` and `link` steps write Linux executables on a Mac.
+The compiler has its x86-64 backend too, and `cross` uses it to write static Linux executables, `NAME.linux`. It proves nothing about them, so for a verdict on an executable, build on Linux.
 
 ## How it works
 
@@ -49,7 +50,7 @@ The library and its contracts are those of x86-64 Linux, unchanged. So `cfg(targ
 
 ## What differs from Linux
 
-- **Assembly.** An `asm fn` is x86 machine code, so a program that may call one doesn't compile. Neither do programs for a given x86 processor, as with AVX-512.
+- **Assembly.** An `asm fn` is x86 machine code, so a program that may call one doesn't compile or get a verdict. Neither do programs for a given x86 processor, as with AVX-512.
 - **Types that nest without end.** A generic function that calls itself with ever larger types may need exponentially many copies. `mirc` then stops with an error.
 - **Stacks.** They are larger than on Linux, as clang's frames differ: 256 MiB, or 4 times the size that a thread asks for. `ulimit -s`, `stack_size` and `table_space` do nothing. An overflow still ends the program with status 133.
 - **System calls that macOS can't give**, such as `tee`, `splice` and `openat2`, fail with `ENOSYS` or `EOPNOTSUPP`. Appending with `pwritev2` is atomic only within a process.
@@ -61,7 +62,13 @@ The library and its contracts are those of x86-64 Linux, unchanged. So `cfg(targ
 ```sh
 rattle/macos/tests/programs.py                    # every `program_test`, natively
 rattle/macos/tests/programs.py tests/library      # some of them
+rattle/macos/tests/programs.py --proved --jobs 3  # those with proofs, each after its own verdict
+rattle/macos/tests/programs.py --loopback         # those that want a network of their own, on this machine's
 (cd rattle/macos/mirc && cargo test)
 ```
 
 A test that can't pass here is listed in `tests/programs.py` with the reason, and counts as `known`. Tests for a network of their own, an x86 processor or Rust are skipped.
+
+To test what a Mac compiles for Linux, build the programs with `programs.py --linux --build-only`, copy `rattle/build/native/out` to a Linux machine, and run `programs.py --linux --prebuilt FOLDER` there. With `--hashes FILE`, it writes down the hash of each executable, to compare with those of a compiler on Linux.
+
+AnTT's own tests run with `cargo test` in `antt/`. Two tests in `antt-elab`'s `the_walk` need a disk that tells upper from lower case, so they fail on a Mac's usual one. They pass with `TMPDIR` on a case-sensitive volume. Those that say `needs a calm machine` may fail beside others; run them alone.
