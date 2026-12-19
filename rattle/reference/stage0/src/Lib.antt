@@ -321,7 +321,7 @@ built_in_traits items =
     map (λ (it : Item). (text "any", it.id)) (filter is_any (listed items))
     ++ map (λ name. (text name, lang items name)) ("drop" ∷ call_traits)
 
-abbrev trait_among : List (Text × Id) → String → Id
+abbrev pub trait_among : List (Text × Id) → String → Id
 trait_among traits name = elim (find (λ it. spells name it.0) traits) [ some it ↦ it.1 | none ↦ 0 ]
 
 -- Each extern item, and the item whose batch has its code.
