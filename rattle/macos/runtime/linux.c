@@ -221,7 +221,12 @@ u64 sys_ioctl_tcgets(u64 file, u64 request, u64 settings) {
 }
 u64 sys_ioctl_tiocgwinsz(u64 file, u64 request, u64 size) { return done(ioctl((int)file, TIOCGWINSZ, (void *)size)); }
 u64 sys_ioctl_fionread(u64 file, u64 request, u64 count) { return done(ioctl((int)file, FIONREAD, (void *)count)); }
-u64 sys_ioctl_tiocoutq(u64 file, u64 request, u64 count) { return done(ioctl((int)file, TIOCOUTQ, (void *)count)); }
+u64 sys_ioctl_tiocoutq(u64 file, u64 request, u64 count) {
+  // For a socket, these are the bytes that the other side doesn't have yet.
+  u32 size = 4;
+  if (!getsockopt((int)file, SOL_SOCKET, SO_NWRITE, (void *)count, &size)) return 0;
+  return done(ioctl((int)file, TIOCOUTQ, (void *)count));
+}
 u64 sys_ioctl_fionbio(u64 file, u64 request, u64 flag) { return done(ioctl((int)file, FIONBIO, (void *)flag)); }
 
 // ---- Files by name
@@ -461,6 +466,11 @@ static void address_out(const struct sockaddr_storage *from, u32 length, u64 to,
   u32 room = *(u32 *)size_at;
   *(u32 *)size_at = length;
   if (length < 2) return;
+  if (from->ss_family == AF_UNIX) {
+    // Linux's length counts a path and its end, and a socket with no name has only a family.
+    u64 path = length > 2 ? strnlen(((struct sockaddr_un *)from)->sun_path, length - 2) : 0;
+    *(u32 *)size_at = length = path ? 3 + path : 2;
+  }
   struct sockaddr_storage it = *from;
   u16 linux_family = from->ss_family == AF_INET6 ? 10 : from->ss_family;
   memcpy(&it, &linux_family, 2);
@@ -477,6 +487,12 @@ static int message_flags(u64 flags) {
   return (u32)flags & ~0x40000000u ? -1 : mine;
 }
 
+static int takes_messages(u64 socket) {
+  int kind = 0;
+  u32 size = sizeof kind;
+  return !getsockopt((int)socket, SOL_SOCKET, SO_TYPE, &kind, &size) && kind != SOCK_STREAM;
+}
+
 u64 sys_socket(u64 domain, u64 kind, u64 protocol) {
   return set_up(socket(family((int)domain), (int)kind & 15, (int)protocol), kind);
 }
@@ -489,7 +505,12 @@ u64 sys_socketpair(u64 domain, u64 kind, u64 protocol, u64 ends) {
 }
 u64 sys_bind(u64 socket, u64 address, u64 size) {
   struct sockaddr_storage it;
-  return address_in(address, size, &it) ? failed() : done(bind((int)socket, (void *)&it, (u32)size));
+  if (address_in(address, size, &it) || bind((int)socket, (void *)&it, (u32)size) < 0) return failed();
+  // Linux sends to a group from the interface with this address, and macOS from that of the default route.
+  struct in_addr own = ((struct sockaddr_in *)&it)->sin_addr;
+  if (it.ss_family == AF_INET && own.s_addr != INADDR_ANY && takes_messages(socket))
+    setsockopt((int)socket, IPPROTO_IP, IP_MULTICAST_IF, &own, sizeof own);
+  return 0;
 }
 u64 sys_connect(u64 socket, u64 address, u64 size) {
   struct sockaddr_storage it;
@@ -514,7 +535,11 @@ u64 sys_recvfrom(u64 socket, u64 at, u64 size, u64 flags, u64 address, u64 size_
   u32 length = sizeof it;
   int mine = message_flags(flags);
   if (mine < 0) return fail(L_EOPNOTSUPP);
-  i64 count = recvfrom((int)socket, (void *)at, at_most(size), mine, (void *)&it, &length);
+  // With no room, macOS returns at once and Linux takes a message.
+  u8 rest;
+  u8 is_empty = !size && takes_messages(socket);
+  i64 count = recvfrom((int)socket, is_empty ? &rest : (void *)at, is_empty ? 1 : at_most(size), mine, (void *)&it, &length);
+  if (count > 0 && is_empty) count = 0;
   if (count >= 0 && address) address_out(&it, length, address, size_at);
   return done(count);
 }
@@ -537,8 +562,16 @@ u64 sys_recvmsg(u64 socket, u64 at, u64 flags) {
   if (it->name) { mine.msg_name = &from; mine.msg_namelen = sizeof from; }
   int mine_flags = message_flags(flags);
   if (mine_flags < 0) return fail(L_EOPNOTSUPP);
+  // The same holds here, and macOS refuses an empty list.
+  u8 rest;
+  struct iovec one = {&rest, 1};
+  u64 room = 0;
+  for (u64 k = 0; k < it->count && !room; k++) room = mine.msg_iov[k].iov_len;
+  if (!room && !takes_messages(socket)) return 0;
+  if (!room) { mine.msg_iov = &one; mine.msg_iovlen = 1; }
   i64 count = recvmsg((int)socket, &mine, mine_flags);
   if (count < 0) return failed();
+  if (!room && count) { count = 0; mine.msg_flags |= MSG_TRUNC; }
   if (it->name) address_out(&from, mine.msg_namelen, it->name, (u64)&it->name_size);
   it->control_size = 0;
   it->flags = (mine.msg_flags & MSG_TRUNC ? 0x20 : 0) | (mine.msg_flags & MSG_EOR ? 0x80 : 0) |
@@ -549,6 +582,8 @@ u64 sys_sendmsg(u64 socket, u64 at, u64 flags) {
   struct linux_message *it = (void *)at;
   struct sockaddr_storage to;
   struct msghdr mine = {.msg_iov = (void *)it->list, .msg_iovlen = (int)it->count};
+  struct iovec nothing = {&to, 0};
+  if (!it->count) { mine.msg_iov = &nothing; mine.msg_iovlen = 1; }
   int mine_flags = message_flags(flags);
   // No control data is translated, such as descriptors to pass on.
   if (mine_flags < 0 || it->control_size) return fail(L_EOPNOTSUPP);
@@ -598,6 +633,13 @@ static int option(u64 level, u64 name, int *mine) {
 static u64 set_option(u64 socket, u64 level, u64 name, u64 value, u64 size) {
   int mine[2];
   if (option(level, name, mine)) return fail(92);
+  if (mine[0] == SOL_SOCKET && (mine[1] == SO_SNDBUF || mine[1] == SO_RCVBUF) && (u32)size >= 4) {
+    // Linux doubles these, between a least size and its usual limit. macOS would take 0, and then send nothing.
+    i64 wanted = *(u32 *)value, least = mine[1] == SO_SNDBUF ? 4608 : 2304, most = 212992;
+    int bytes = (int)((wanted < most ? wanted : most) * 2);
+    if (bytes < least) bytes = (int)least;
+    return done(setsockopt((int)socket, mine[0], mine[1], &bytes, sizeof bytes));
+  }
   return done(setsockopt((int)socket, mine[0], mine[1], (void *)value, (u32)size));
 }
 static u64 get_option(u64 socket, u64 level, u64 name, u64 value, u64 size_at) {
@@ -610,6 +652,8 @@ static u64 get_option(u64 socket, u64 level, u64 name, u64 value, u64 size_at) {
   if (mine[0] == SOL_SOCKET && (mine[1] & (SO_REUSEADDR | SO_KEEPALIVE | SO_BROADCAST | SO_REUSEPORT)) && mine[1] < 0x1000)
     *number = *number != 0;
   if (mine[0] == IPPROTO_TCP && mine[1] == TCP_NODELAY) *number = *number != 0;
+  // macOS gives -1 for the usual number of hops.
+  if (mine[0] == IPPROTO_IPV6 && mine[1] == IPV6_UNICAST_HOPS && *number == -1) *number = 64;
   return 0;
 }
 #define SET(NAME) u64 sys_setsockopt_##NAME(u64 a, u64 b, u64 c, u64 d, u64 e) { return set_option(a, b, c, d, e); }
@@ -681,6 +725,20 @@ u64 sys_getpgrp(void) { return getpgrp(); }
 u64 sys_getpgid(u64 id) { return done(getpgid((int)id)); }
 u64 sys_getsid(u64 id) { return done(getsid((int)id)); }
 u64 sys_setsid(void) { return done(setsid()); }
+// A thread's name has at most 15 bytes and a zero.
+u64 sys_prctl_set_name(u64 option, u64 name) {
+  char text[16] = {0};
+  strncpy(text, (char *)name, 15);
+  int error = pthread_setname_np(text);
+  return error ? fail(to_linux_error(error)) : 0;
+}
+u64 sys_prctl_get_name(u64 option, u64 name) {
+  char text[64] = {0};
+  pthread_getname_np(pthread_self(), text, sizeof text);
+  memset((void *)name, 0, 16);
+  strncpy((char *)name, text, 15);
+  return 0;
+}
 u64 sys_gettid(void) {
   u64 id;
   // The first thread has the process's id.

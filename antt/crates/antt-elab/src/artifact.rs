@@ -6455,9 +6455,7 @@ mod header_tests {
         assert_eq!(shows.says("pub y"), crate::records::NAME_FREE);
     }
 
-    /// The build id is the contents of the `GNU` note of type 3, wherever among the note segments
-    /// and notes it stands and whichever way its segment is padded; a file that has none, or does
-    /// not hold together, gives none.
+    /// The UUID is that of the first `LC_UUID` command, and a file that has none, or does not hold together, gives none.
     #[test]
     fn a_mach_o_uuid_is_read_from_its_command_and_from_nothing_else() {
         let id = [7u8; 16];
@@ -6483,6 +6481,9 @@ mod header_tests {
         assert_eq!(read(file(0xfeed_facf, &[vec![0; 8], uuid(&id)])), None);
     }
 
+    /// The build id is the contents of the `GNU` note of type 3, wherever among the note segments
+    /// and notes it stands and whichever way its segment is padded; a file that has none, or does
+    /// not hold together, gives none.
     #[test]
     fn a_build_id_is_read_from_a_note_and_from_nothing_else() {
         type Note<'a> = (&'a [u8], u32, &'a [u8]);

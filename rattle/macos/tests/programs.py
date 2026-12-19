@@ -6,6 +6,8 @@
     programs.py [--compiler FILE] [--jobs N] [PACKAGE...]
     programs.py --linux [--build-only] [--prebuilt FOLDER] [--hashes FILE] ...
 
+With --loopback, it runs only the tests that want a network of their own, one at a time on this machine's.
+
 A PACKAGE is a folder with a BUILD.bazel, or one that has some below it. The default is all of tests/.
 
 With --linux, it builds them for x86-64 Linux with the compiler's own backend. Run it on a Mac with --build-only
@@ -56,13 +58,17 @@ KNOWN = {
     "//tests/ffi/overflow:overflow": "an overflow in C's code ends as one in Rattle's does",
     "//tests/library/io:extensions": "/dev/null has another number here",
     "//tests/library/paths:tree": "it has a file name that isn't UTF-8, and APFS refuses those",
+    "//tests/programs/linux/options:options": "macOS sends 8 probes by default, and Linux 9",
+    "//tests/programs/linux/tcp:tcp": LINUX + "TCP_INFO, TCP_QUICKACK and TCP_USER_TIMEOUT",
     "//tests/programs/linux/others:others": LINUX + "tee and splice",
 }
 
 
-def why_skipped(build, package, test, for_linux=False):
+def why_skipped(build, package, test, for_linux, on_loopback):
     options = test["options"]
-    if test["loopback"]:
+    if test["loopback"] != on_loopback:
+        if on_loopback:
+            return "it needs no network"
         return "it needs a network of its own"
     if options.get("processor"):
         return "it names an x86 processor"
@@ -114,9 +120,10 @@ def execute(program, test, source, scratch):
 
 
 def build_for_linux(build, package, test, options):
+    level = "-O3" if test["options"].get("o3") else ""
     if options.prebuilt:
-        return options.prebuilt.resolve() / package / (test["name"] + ".linux")
-    return build.cross(build.crate(ROOT, package, test["name"]), "-O3" if test["options"].get("o3") else "")
+        return options.prebuilt.resolve() / package / f"{test['name']}.linux{level}"
+    return build.cross(build.crate(ROOT, package, test["name"]), level)
 
 
 def run_test(build, package, test, scratch, program):
@@ -142,11 +149,13 @@ def main():
     parser.add_argument("--compiler", default=rattle.NATIVE / "rattle", type=pathlib.Path)
     parser.add_argument("--jobs", default=os.cpu_count() or 4, type=int)
     parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--loopback", action="store_true")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--prebuilt", type=pathlib.Path)
     parser.add_argument("--hashes", type=pathlib.Path)
     parser.add_argument("packages", nargs="*", default=["tests"])
     options = parser.parse_args()
+    options.jobs = 1 if options.loopback else options.jobs
     os.environ["JOBS"] = "2"
 
     build = rattle.Build(options.compiler.resolve())
@@ -165,7 +174,7 @@ def main():
 
     def run(it):
         package, test = it
-        skipped = why_skipped(build, package, test, options.linux)
+        skipped = why_skipped(build, package, test, options.linux, options.loopback)
         if skipped:
             return "skipped", skipped
         try:
@@ -187,7 +196,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for (package, test), (kind, why) in zip(tests, pool.map(run, tests)):
             counts[kind] += 1
-            if why:
+            if why and why != "it needs no network":
                 print(f"{kind:8}//{package}:{test['name']}: {why}", flush=True)
     if options.hashes:
         options.hashes.write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())))
