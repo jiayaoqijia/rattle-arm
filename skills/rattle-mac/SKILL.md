@@ -26,7 +26,7 @@ rattle-arm/rattle/macos/build.sh
 
 The first build takes hours and several gigabytes of memory, so tell the person before you start it, and run it in the background. If it stops, the same command goes on from there. After a change to the compiler or its library, `rattle/macos/build.sh rattle/build/native/rattle` takes about half an hour instead.
 
-On Linux for ARM, don't start with that first build if there is another way. An x86-64 Linux machine that has built Rattle makes the compiler for ARM, or a Mac's `rattle/build/native/stage3` can stand in for it. "Building for Linux on ARM" in `RATTLE/rattle/macos/README.md` has the commands. Then `rattle.py` works as on a Mac.
+On Linux for ARM, the first build took 85 minutes on a server with 32 cores. It is shorter with another machine's help: an x86-64 Linux machine that has built Rattle makes the compiler for ARM, or a Mac's `rattle/build/native/stage3` can stand in for it. "Building for Linux on ARM" in `RATTLE/rattle/macos/README.md` has the commands. Then `rattle.py` works as on a Mac.
 
 ## Commands
 
