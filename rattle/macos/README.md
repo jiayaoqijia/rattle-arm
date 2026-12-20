@@ -26,7 +26,9 @@ Either way, the last compiler compiles itself again, and the MIR of the two has 
 
 You need a system with glibc, and these packages, by Ubuntu's names: `clang`, `gawk` and `python3`. Building the compiler also takes [rustup](https://rustup.rs). Clang 18, Ubuntu 24.04's, is the version that the tests ran with. Clang before version 20 has [a bug](https://github.com/llvm/llvm-project/issues/114879) that makes programs read a wrong value. `compile-c.sh` works around it for values of up to 1 KiB, so take a newer clang if you can.
 
-One way to a compiler is an x86-64 Linux machine that has [built Rattle](../README.md#building-from-source). It makes one for ARM in about an hour, if it also has `gcc-aarch64-linux-gnu`:
+`rattle/macos/build.sh` builds everything from the reference, as on a Mac. That took 85 minutes on a server with 32 cores and 128 GB, 54 of them for the first compiler, which AnTT computes. Nobody has measured how much memory it needs there.
+
+Two ways are shorter, if you have another machine. An x86-64 Linux machine that has [built Rattle](../README.md#building-from-source) makes a compiler for ARM in about an hour, if it also has `gcc-aarch64-linux-gnu`:
 
 ```sh
 rattle/macos/build.sh rattle/build/rattle         # on x86-64; writes rattle/build/arm
@@ -39,9 +41,9 @@ Or start from the MIR of a compiler, which is the same on every system. A Mac th
 rattle/macos/build.sh stage3                      # on ARM
 ```
 
-That took 37 minutes on a server with 32 cores, and few of its steps use more than one.
+That took 37 minutes on the same server, and few of its steps use more than one core.
 
-Without either, `rattle/macos/build.sh` starts from the reference, as on a Mac. Nobody has tried that on Linux for ARM yet. Plan for 16 GB of memory to build the compiler. Compiling programs takes far less.
+Compiling programs takes far less memory than building the compiler.
 
 On x86-64 Linux, `rattle.py build` makes executables for Linux on ARM too, and `run` can't run those.
 

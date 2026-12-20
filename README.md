@@ -58,7 +58,7 @@ This is an independent port, not an official Anthropic project. Upstream's READM
 | Link C code | Yes | Yes | Tested | ARM |
 | Linux's system calls | 173 of 302 | All 302 | Tested | CALLS |
 | Rebuild the compiler with itself | Yes | Yes | Tested | ARM |
-| Build everything from scratch | Not tested in one go | Not tested | | FIRST BUILD |
+| Build everything from scratch | Not tested in one go | Yes | Tested | FIRST BUILD |
 | `asm fn`, AVX-512, Rust libraries | No | No | | |
 | Proofs about ARM machine code | No | No | | ARM |
 
@@ -70,7 +70,7 @@ This is an independent port, not an official Anthropic project. Upstream's READM
 - **MODEL**: Contracts speak of a model of x86-64 Linux. That macOS, Linux on ARM and the port's runtime behave like it is tested, not proved.
 - **CHECKER**: The checker is trusted, and so are the port's small changes to how it identifies its own file and measures memory.
 - **UNPROVED**: `rattle.py cross` skips proofs. For a proved executable, build on x86-64 Linux.
-- **FIRST BUILD**: Each stage has run on a Mac, but not all of them in a row. For Linux on ARM, an x86-64 machine or a Mac gives the first compiler.
+- **FIRST BUILD**: Each stage has run on a Mac, but not all of them in a row. On Linux for ARM, one run built the compiler from nothing, and it writes the same MIR as the Mac's.
 
 [What differs from x86-64 Linux](rattle/macos/README.md#what-differs-from-x86-64-linux) has the details, such as larger stacks and case-insensitive file names.
 
@@ -156,18 +156,16 @@ To go on, read [the guide to Rattle](rattle/docs/GUIDE.md), and [the port's own 
 
 ### On Linux for ARM
 
-The first compiler comes from a machine that already has one. An x86-64 Linux machine that has [built Rattle](rattle/README.md#building-from-source) makes one for ARM in about an hour:
+You need glibc, clang, gawk, python3 and [rustup](https://rustup.rs). The build is the same as on a Mac:
 
 ```bash
-# On x86-64, with gcc-aarch64-linux-gnu, clang and gawk
-rattle/macos/build.sh rattle/build/rattle
-scp -r rattle/build/arm/. ARM:rattle-arm/rattle/build/
-
-# On ARM, with clang, gawk and python3
+git clone https://github.com/jiayaoqijia/rattle-arm.git
+cd rattle-arm
+rattle/macos/build.sh
 rattle/macos/rattle.py verdict //macos/example
 ```
 
-If you have a Mac with this port instead, copy its `rattle/build/native/stage3` folder to the ARM machine, and give it to `rattle/macos/build.sh` there. [The port's own README](rattle/macos/README.md#building-for-linux-on-arm) has the details.
+From nothing, the build took 85 minutes on a server with 32 cores and 128 GB. With a compiler from a Mac or from x86-64 Linux, it is shorter: [the port's own README](rattle/macos/README.md#building-for-linux-on-arm) says how.
 
 From there on, everything works as on a Mac. On a server with 32 cores, the first verdict took 3 minutes.
 
