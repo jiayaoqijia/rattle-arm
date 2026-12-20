@@ -5,11 +5,12 @@
 <h1 align="center">rattle-arm</h1>
 
 <p align="center">
-  <strong>Write, prove and run <a href="https://github.com/anthropics/rattle">Rattle</a> programs natively on Apple silicon Macs</strong>
+  <strong>Write, prove and run <a href="https://github.com/anthropics/rattle">Rattle</a> programs natively on Apple silicon Macs and ARM Linux</strong>
 </p>
 
 <p align="center">
   <a href="#quickstart"><img src="https://img.shields.io/badge/macOS-arm64-black.svg?logo=apple" alt="Platform: macOS on arm64"></a>
+  <a href="#on-linux-for-arm"><img src="https://img.shields.io/badge/Linux-aarch64-black.svg?logo=linux&logoColor=white" alt="Platform: Linux on aarch64"></a>
   <a href="https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56"><img src="https://img.shields.io/badge/Rattle-3237c149-8A2BE2.svg" alt="Rattle at commit 3237c149"></a>
   <a href="#what-the-proofs-cover"><img src="https://img.shields.io/badge/proofs-up_to_MIR-brightgreen.svg" alt="Proofs: up to MIR"></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/status-research%2C_unaudited-orange.svg" alt="Status: research, unaudited"></a>
@@ -18,7 +19,7 @@
 
 <p align="center">
   <a href="#testing"><img src="https://img.shields.io/badge/tested_against-x86--64_Linux-555.svg?logo=linux&logoColor=white" alt="Tested against x86-64 Linux"></a>
-  <a href="#design"><img src="https://img.shields.io/badge/code_by-Apple%27s_clang-555.svg?logo=llvm&logoColor=white" alt="Machine code by Apple's clang"></a>
+  <a href="#design"><img src="https://img.shields.io/badge/code_by-clang-555.svg?logo=llvm&logoColor=white" alt="Machine code by clang"></a>
   <img src="https://img.shields.io/badge/no-VM%2C_Docker_or_Rosetta-555.svg" alt="No VM, Docker or Rosetta">
 </p>
 
@@ -34,42 +35,44 @@
   <a href="#license">License</a>
 </p>
 
-rattle-arm is a port of [Rattle](https://github.com/anthropics/rattle), a Rust-like language with machine-checked proofs, to Apple silicon Macs. It needs no virtual machine, Docker or Rosetta. It is based on upstream's initial release, commit [`3237c149`](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56), which supports only x86-64 Linux.
+rattle-arm is a port of [Rattle](https://github.com/anthropics/rattle), a Rust-like language with machine-checked proofs, to Apple silicon Macs and to Linux on ARM. It needs no virtual machine, Docker or Rosetta. It is based on upstream's initial release, commit [`3237c149`](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56), which supports only x86-64 Linux.
 
 > [!WARNING]
-> This is an unaudited research preview. **No theorem covers the arm64 executables that it makes.** Don't use it for production, or for code that you don't trust.
+> This is an unaudited research preview. **No theorem covers the ARM executables that it makes.** Don't use it for production, or for code that you don't trust.
 
 | Claim | Basis |
 |---|---|
-| A program that `verdict` accepts meets its contracts, up to MIR, the compiler's intermediate code | **Proved** on the Mac by AnTT, Rattle's proof checker |
-| The arm64 executable does what that MIR says | **Tested** against real x86-64 Linux, not proved |
+| A program that `verdict` accepts meets its contracts, up to MIR, the compiler's intermediate code | **Proved** on your machine by AnTT, Rattle's proof checker |
+| The ARM executable does what that MIR says | **Tested** against real x86-64 Linux, not proved |
 | What upstream proves and assumes is right, such as its model of x86-64 Linux | **Inherited** from upstream. Nothing here adds to the evidence for it. |
 
 This is an independent port, not an official Anthropic project. Upstream's README is in [UPSTREAM.md](UPSTREAM.md).
 
 ## What works
 
-| On an Apple silicon Mac | Works | Grounds | Caveats |
-|---|---|---|---|
-| Compile and run programs | Yes | Tested | ARM, CALLS |
-| Check proofs of programs | Yes | Proved, up to MIR | MODEL, CHECKER |
-| Compile programs for x86-64 Linux | Yes | Tested | UNPROVED |
-| Link C code | Yes | Tested | ARM |
-| Rebuild the compiler with itself | Yes | Tested | ARM |
-| Build everything from scratch | Not tested in one go | | FIRST BUILD |
-| `asm fn`, AVX-512, Rust libraries | No | | |
-| Proofs about arm64 machine code | No | | ARM |
+| | Apple silicon Mac | Linux on ARM | Grounds | Caveats |
+|---|---|---|---|---|
+| Compile and run programs | Yes | Yes | Tested | ARM, CALLS, SYSTEMS |
+| Check proofs of programs | Yes | Yes | Proved, up to MIR | MODEL, CHECKER |
+| Compile programs for x86-64 Linux | Yes | Yes | Tested | UNPROVED |
+| Link C code | Yes | Yes | Tested | ARM |
+| Linux's system calls | 173 of 302 | All 302 | Tested | CALLS |
+| Rebuild the compiler with itself | Yes | Yes | Tested | ARM |
+| Build everything from scratch | Not tested in one go | Not tested | | FIRST BUILD |
+| `asm fn`, AVX-512, Rust libraries | No | No | | |
+| Proofs about ARM machine code | No | No | | ARM |
 
-"Proved" means that AnTT checked a theorem on the Mac, including those of the library that a program uses. "Tested" means that the [tests below](#testing) pass, and no more.
+"Proved" means that AnTT checked a theorem on your machine, including those of the library that a program uses. "Tested" means that the [tests below](#testing) pass, and no more.
 
-- **ARM**: Proofs end at MIR, the compiler's intermediate code. The steps from there to an arm64 executable are trusted.
-- **CALLS**: The runtime has 173 of the 302 Linux system calls that Rattle's library names, and [`calls.sh`](rattle/macos/tests/calls.sh) lists the others. The rest fail with `ENOSYS`, such as `epoll`, `eventfd`, `timerfd`, `sendfile` and extended attributes.
-- **MODEL**: Contracts speak of a model of x86-64 Linux. That macOS and the port's runtime behave like it is tested, not proved.
+- **ARM**: Proofs end at MIR, the compiler's intermediate code. The steps from there to an ARM executable are trusted.
+- **CALLS**: On a Mac, the runtime has 173 of the 302 Linux system calls that Rattle's library names, and [`calls.sh`](rattle/macos/tests/calls.sh) lists the others. The rest fail with `ENOSYS`, such as `epoll`, `eventfd`, `timerfd`, `sendfile` and extended attributes. Linux on ARM has them all.
+- **SYSTEMS**: Tested on one Mac, an M1 Pro with macOS 27.3, and on one kind of ARM server, a Google Axion (Neoverse N3) with Ubuntu 24.04, Linux 7.0 and clang 18, with pages of 4 and of 64 KiB.
+- **MODEL**: Contracts speak of a model of x86-64 Linux. That macOS, Linux on ARM and the port's runtime behave like it is tested, not proved.
 - **CHECKER**: The checker is trusted, and so are the port's small changes to how it identifies its own file and measures memory.
-- **UNPROVED**: `rattle.py cross` skips proofs. For a proved executable, build on Linux.
-- **FIRST BUILD**: Each stage has run on a Mac, but not all of them in a row.
+- **UNPROVED**: `rattle.py cross` skips proofs. For a proved executable, build on x86-64 Linux.
+- **FIRST BUILD**: Each stage has run on a Mac, but not all of them in a row. For Linux on ARM, an x86-64 machine or a Mac gives the first compiler.
 
-[What differs from Linux](rattle/macos/README.md#what-differs-from-linux) has the details, such as larger stacks and case-insensitive file names.
+[What differs from x86-64 Linux](rattle/macos/README.md#what-differs-from-x86-64-linux) has the details, such as larger stacks and case-insensitive file names.
 
 ## What the proofs cover
 
@@ -77,8 +80,8 @@ This is an independent port, not an official Anthropic project. Upstream's READM
 flowchart LR
     source["Program<br/>and contracts"] --> front["Front end"] --> mir["MIR"]
     mir --> check{"AnTT checks<br/>the proofs"}
-    check -- "on Linux" --> backend["Verified<br/>backend"] --> x86["x86-64 executable"]
-    check -- "on a Mac" --> mirc["mirc and clang"] --> arm["arm64 executable"]
+    check -- "on x86-64 Linux" --> backend["Verified<br/>backend"] --> x86["x86-64 executable"]
+    check -- "on ARM" --> mirc["mirc and clang"] --> arm["ARM executable"]
     classDef proved fill:#d3f9d8,stroke:#2b8a3e,color:#000
     classDef trusted fill:#ffe8cc,stroke:#d9480f,color:#000
     class mir,backend,x86 proved
@@ -87,15 +90,15 @@ flowchart LR
 
 Green is covered by proofs. Orange is trusted: a bug there can make a proved program misbehave.
 
-Upstream's central theorem is about the x86-64 executable: when the model of Linux loads and runs its bytes, they do what the contracts say. That needs upstream's verified backend, which writes only x86-64 code. **It says nothing about an arm64 executable.**
+Upstream's central theorem is about the x86-64 executable: when the model of Linux loads and runs its bytes, they do what the contracts say. That needs upstream's verified backend, which writes only x86-64 code. **It says nothing about an ARM executable.**
 
-On a Mac, `rattle.py verdict` checks the first half of that argument: the program's MIR meets its contracts, under the same model. So a verdict here finds bugs in your program, just as on Linux. It doesn't rule out bugs in what comes after, and you have to trust:
+On ARM, `rattle.py verdict` checks the first half of that argument: the program's MIR meets its contracts, under the same model. So a verdict here finds bugs in your program, just as on x86-64 Linux. It doesn't rule out bugs in what comes after, and you have to trust:
 
-- **`mirc`**, the port's compiler from MIR to C, and Apple's clang
-- **The runtime**, which gives programs Linux's system calls on top of macOS
-- **macOS and the processor**
+- **`mirc`**, the port's compiler from MIR to C, and clang
+- **The runtime**, which gives programs the system calls of x86-64 Linux, on top of macOS or of Linux on ARM
+- **The system and the processor**
 
-As on Linux, you also have to trust Rattle's front end and AnTT. Upstream knows of holes in both Rattle and AnTT, and says not to use either in production. All of [its threat model](rattle/docs/THREAT_MODEL.md) applies here too.
+As on x86-64 Linux, you also have to trust Rattle's front end and AnTT. Upstream knows of holes in both Rattle and AnTT, and says not to use either in production. All of [its threat model](rattle/docs/THREAT_MODEL.md) applies here too.
 
 ## Quickstart
 
@@ -151,6 +154,23 @@ error: `larger` has goals that its tactic doesn't prove
 
 To go on, read [the guide to Rattle](rattle/docs/GUIDE.md), and [the port's own README](rattle/macos/README.md) for all commands.
 
+### On Linux for ARM
+
+The first compiler comes from a machine that already has one. An x86-64 Linux machine that has [built Rattle](rattle/README.md#building-from-source) makes one for ARM in about an hour:
+
+```bash
+# On x86-64, with gcc-aarch64-linux-gnu, clang and gawk
+rattle/macos/build.sh rattle/build/rattle
+scp -r rattle/build/arm/. ARM:rattle-arm/rattle/build/
+
+# On ARM, with clang, gawk and python3
+rattle/macos/rattle.py verdict //macos/example
+```
+
+If you have a Mac with this port instead, copy its `rattle/build/native/stage3` folder to the ARM machine, and give it to `rattle/macos/build.sh` there. [The port's own README](rattle/macos/README.md#building-for-linux-on-arm) has the details.
+
+From there on, everything works as on a Mac. On a server with 32 cores, the first verdict took 3 minutes.
+
 ## Use it with an AI agent
 
 Four [skills](skills) teach an AI agent such as Claude Code what isn't in its training data. Copy them into its folder of skills, from the clone:
@@ -159,12 +179,12 @@ Four [skills](skills) teach an AI agent such as Claude Code what isn't in its tr
 mkdir -p ~/.claude/skills && cp -R skills/* ~/.claude/skills/
 ```
 
-Then ask in plain words, as in "run this Rattle file on my Mac", "prove that this function never overflows" or "add `eventfd` to the port".
+Then ask in plain words, as in "run this Rattle file", "prove that this function never overflows" or "add `eventfd` to the port".
 
 | Skill | Teaches |
 |---|---|
 | [`rattle-mac`](skills/rattle-mac/SKILL.md) | Setting up the port, compiling, proving, and fixing what goes wrong |
-| [`rattle-mac-port`](skills/rattle-mac-port/SKILL.md) | Adding system calls, and comparing with Linux |
+| [`rattle-mac-port`](skills/rattle-mac-port/SKILL.md) | Adding system calls, and comparing with x86-64 Linux |
 | [`rattle`](skills/rattle/SKILL.md) | Writing Rattle, its contracts and its proofs (from upstream) |
 | [`antt`](skills/antt/SKILL.md) | Writing AnTT, the language of the proofs (from upstream) |
 
@@ -172,21 +192,24 @@ They follow the Agent Skills format, so other agents can use them too.
 
 ## Testing
 
-The port is tested against the repository's own tests and against real x86-64 Linux. These are the results on an M1 Pro with macOS 27.3. The run of all proofs is from just before the last small changes to the runtime, which no proof covers:
+The port is tested against the repository's own tests and against real x86-64 Linux. The Mac is an M1 Pro with macOS 27.3. Linux on ARM is a cloud machine with 32 cores of a Google Axion and Ubuntu 24.04. The Mac's run of all proofs is from just before the last small changes to the runtime, which no proof covers.
 
-| Check | Result |
-|---|---|
-| The compiler, rebuilt with itself | Its last two stages write the same MIR (208,104 functions) |
-| Test programs, run on the Mac | 906 pass, 0 fail. 24 can't pass on a Mac, each for a [known reason](rattle/macos/README.md#what-differs-from-linux), and 24 are skipped |
-| Socket tests, over the loopback | 7 pass, 0 fail, 2 known |
-| The compiler's own unit tests | 901 pass, 0 fail, in 75 groups |
-| Wrong code that the compiler has to refuse | 444 of 444 refused |
-| Programs proved on the Mac, then run | 699 proved and pass, 0 fail. The MIR that each proof is about is the same as Linux's, byte for byte |
-| Random programs, compared with Linux | 31,106 of 31,113 cases the same. The other 7 recurse without end, and ran into a time limit instead of the end of the stack |
-| Tests of threads, signals, async and sockets, 100 times each, many at once | 30,500 runs, 0 fail |
-| Executables compiled for Linux on a Mac and on Linux | 885 of 885 the same, byte for byte |
-| [pqc-rattle](https://github.com/jiayaoqijia/pqc-rattle), post-quantum cryptography: 22 programs | 17,665 reference checks pass on the Mac and on Linux. 166,977 calls with damaged input give what rustc's build gives. All 22 are proved on the Mac |
-| A zero-knowledge virtual machine: 18 crates, 4 programs | 1,736 reference checks pass on the Mac and on Linux |
+| Check | Apple silicon Mac | Linux on ARM |
+|---|---|---|
+| The compiler, rebuilt with itself | Its last two stages write the same MIR (208,104 functions) | The same, and it is the Mac's MIR too |
+| Test programs | 906 pass, 0 fail | 910 pass, 0 fail |
+| Socket tests, over the loopback | 7 pass, 0 fail, 2 known | 9 pass, 0 fail |
+| The compiler's own unit tests | 901 pass, 0 fail, in 75 groups | The same |
+| Wrong code that the compiler has to refuse | 444 of 444 refused | The same |
+| Programs proved there, then run | 699 pass, 0 fail. The MIR that each proof is about is the same as on x86-64 Linux, byte for byte | 698 pass, 0 fail. The MIR is the same too |
+| Random programs, compared with x86-64 Linux | 31,106 of 31,113 cases the same. The other 7 recurse without end, and ran into a time limit instead of the end of the stack | 31,113 of 31,113 cases the same |
+| Tests of threads, signals, async and sockets, 100 times each, many at once | 30,500 runs, 0 fail | 8,000 runs, 0 fail |
+| Executables compiled for x86-64 Linux, compared with a compiler there | 885 of 885 the same, byte for byte | Not compared |
+| System calls that differ between the processors, compared with x86-64 Linux | | 293 of 293 lines of output the same |
+| [pqc-rattle](https://github.com/jiayaoqijia/pqc-rattle), post-quantum cryptography: 22 programs | 17,665 reference checks pass. 166,977 calls with damaged input give what rustc's build gives. All 22 are proved | The same checks and calls pass. Not proved there |
+| A zero-knowledge virtual machine: 18 crates, 4 programs | 1,736 reference checks pass | The same |
+
+Of the test programs, 24 can't pass on a Mac and 20 on Linux for ARM, each for a [known reason](rattle/macos/README.md#what-differs-from-x86-64-linux), and 24 are skipped.
 
 ```bash
 rattle/macos/tests/programs.py            # run every test program
@@ -195,7 +218,7 @@ rattle/macos/tests/others.py              # the compiler's unit tests, and code 
 rattle/macos/tests/random_cases.py --help # compare random programs with those on Linux
 ```
 
-The last two rows are separate projects, compiled without any change to the port. The last one isn't public yet. Their programs for Linux were compiled on the Mac. There is no continuous integration, so run the tests before you rely on a change. [Testing](rattle/macos/README.md#testing) explains each, and how to compare with a Linux machine.
+The last two rows are separate projects, compiled without any change to the port. The last one isn't public yet. Their programs for Linux on ARM were compiled on x86-64 Linux. Compiled on the Mac for x86-64 Linux, they pass the same checks there. There is no continuous integration, so run the tests before you rely on a change. [Testing](rattle/macos/README.md#testing) explains each, and how to compare with a Linux machine.
 
 ## Design
 
@@ -209,11 +232,11 @@ flowchart TB
     end
     subgraph run["When the program runs"]
         direction LR
-        program["your program"] -- "Linux system calls" --> linux["runtime/linux.c<br/>Linux's numbers, flags and errors"] --> mac["macOS<br/>libSystem"]
+        program["your program"] -- "Linux system calls" --> linux["runtime/linux.c on a Mac<br/>runtime/arm_linux.c on Linux"] --> mac["macOS, or<br/>Linux on ARM"]
         program -- "threads, memory, panics" --> rt["runtime/rt.c"] --> mac
     end
     script["rattle.py<br/>in place of Bazel"] --> build
-    build -- "arm64 executable" --> run
+    build -- "ARM executable" --> run
 ```
 
 | Part | What it does |
@@ -224,7 +247,7 @@ flowchart TB
 | [`rattle.py`](rattle/macos/rattle.py) | Builds, runs, proves and cross-compiles |
 | [`build.sh`](rattle/macos/build.sh) | Builds the compiler |
 | [`example`](rattle/macos/example) | The program from the quickstart |
-| [`tests`](rattle/macos/tests) | Runs Rattle's tests on a Mac, and compares with Linux |
+| [`tests`](rattle/macos/tests) | Runs Rattle's tests on ARM, and compares with x86-64 Linux |
 
 The compiler is written in Rattle, so something else has to compile it first:
 
@@ -233,17 +256,17 @@ flowchart LR
     cargo["Cargo builds<br/>AnTT and mirc"] --> one["Stage 1<br/>AnTT compiles<br/>a first compiler<br/>(hours)"] --> two["Stage 2<br/>stage 1 compiles<br/>the whole compiler"] --> three["Stage 3<br/>stage 2 compiles<br/>it again"] --> same{"Same MIR,<br/>byte for byte?"} -- yes --> done["build/native/rattle"]
 ```
 
-Since programs still see x86-64 Linux, their contracts hold with no change. [What differs from Linux](rattle/macos/README.md#what-differs-from-linux) lists the cases where that shows.
+Since programs still see x86-64 Linux, their contracts hold with no change. [What differs from x86-64 Linux](rattle/macos/README.md#what-differs-from-x86-64-linux) lists the cases where that shows.
 
 ## FAQ
 
 ### Is it ready for production?
 
-No. Use it to write, test and prove Rattle programs on a Mac. Don't use it where the proof has to cover the executable, or for programs that need a missing system call, x86 assembly or Rust libraries. Nobody but its author has reviewed the port, and upstream says not to use Rattle itself in production.
+No. Use it to write, test and prove Rattle programs on a Mac or an ARM machine. Don't use it where the proof has to cover the executable, or for programs that need x86 assembly, a system call that the Mac lacks, or Rust libraries. Nobody but its author has reviewed the port, and upstream says not to use Rattle itself in production.
 
-### Can I ship a program that I proved on my Mac?
+### Can I ship a program that I proved on ARM?
 
-Build the release on x86-64 Linux, where the proof covers the executable. Your Mac proves the same MIR, so a proof that passes here is expected to pass there.
+Build the release on x86-64 Linux, where the proof covers the executable. An ARM machine proves the same MIR, so a proof that passes here is expected to pass there.
 
 ### Does it need Bazel?
 

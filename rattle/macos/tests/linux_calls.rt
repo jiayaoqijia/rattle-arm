@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Makes the system calls whose numbers, flags or structs differ between x86-64 and ARM, and prints what they give.
+// Its output has to be the same on both, in an empty folder on ext4. From `rattle/`:
+//
+//     macos/rattle.py build macos/tests/linux_calls.rt    # for ARM
+//     macos/rattle.py cross macos/tests/linux_calls.rt    # for x86-64
+//
+// macOS lacks some of these calls, so there it differs.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+
+use std::os::linux;
+
+const HERE: u32 = 0xffff_ff9c;
+const NOCTTY: u32 = 0o400;
+
+fn bytes(name: &str, answer: isize, buffer: &[u8]) {
+    print!("{} {} ", name, answer);
+    for it in buffer {
+        print!("{:02x}", *it);
+    }
+    println!("");
+}
+
+fn word(buffer: &[u8], at: usize) -> u64 {
+    let mut value = 0u64;
+    for k in 0..8 {
+        value |= (buffer[at + k] as u64) << (8 * k as u32);
+    }
+    value
+}
+
+// st_nlink, st_mode, st_uid, st_gid, st_rdev, st_size, st_blksize, st_blocks and whether the rest is set.
+fn status(name: &str, answer: isize, s: &[u8; 144]) {
+    println!("{} {} nlink {} mode {:o} uid {} pad {} rdev {} size {} blksize {} blocks {} dev {} ino {} atime {}.{} mtime {}.{} ctime {} tail {}", name, answer,
+        word(s, 16), word(s, 24) as u32, (word(s, 24) >> 32) as u32 == word(s, 32) as u32, word(s, 32) >> 32, word(s, 40), word(s, 48), word(s, 56), word(s, 64),
+        word(s, 0) != 0, word(s, 8) != 0, word(s, 72), word(s, 80), word(s, 88), word(s, 96), word(s, 104) != 0, word(s, 120) | word(s, 128) | word(s, 136));
+}
+
+fn fd(answer: isize) -> u32 {
+    if answer < 0 { println!("  no descriptor: {}", answer); }
+    answer as u32
+}
+
+fn epoll_event(events: u32, data: u64) -> [u8; 12] {
+    let mut it = [0u8; 12];
+    for k in 0..4 { it[k] = (events >> (8 * k as u32)) as u8; }
+    for k in 0..8 { it[4 + k] = (data >> (8 * k as u32)) as u8; }
+    it
+}
+
+fn main() {
+    println!("mkdir {}", linux::mkdir(b"d\0", 0o755));
+    println!("mkdir again {}", linux::mkdir(b"d\0", 0o755));
+    println!("mkdir no parent {}", linux::mkdir(b"x/y\0", 0o755));
+
+    // Flags of open: each alone and what F_GETFL says of it.
+    let names = ["RDONLY", "APPEND", "NONBLOCK", "DSYNC", "ASYNC", "DIRECT", "LARGEFILE", "DIRECTORY", "NOFOLLOW", "NOATIME", "CLOEXEC", "SYNC", "PATH", "TMPFILE"];
+    let flags = [0u32, 0o2000, 0o4000, 0o10000, 0o20000, 0o40000, 0o100000, 0o200000, 0o400000, 0o1000000, 0o2000000, 0o4010000, 0o10000000, 0o20200000];
+    let made = linux::open(b"f\0", 0o102 | NOCTTY, 0o640);
+    println!("create {} write {}", made > 2, linux::write(fd(made), b"hello, world"));
+    println!("symlink {} {}", linux::symlink(b"f\0", b"l\0"), linux::symlink(b"d\0", b"m\0"));
+    println!("link {} again {}", linux::link(b"f\0", b"h\0"), linux::link(b"f\0", b"h\0"));
+    for target in [&b"f\0"[..], &b"d\0"[..], &b"l\0"[..], &b"m\0"[..], &b"none\0"[..]] {
+        for k in 0..14 {
+            for access in [0u32, 1, 2] {
+                let a = linux::open(target, flags[k] | access | NOCTTY, 0o600);
+                let b = linux::openat(HERE, target, flags[k] | access | NOCTTY, 0o600);
+                let mut how = [0u8; 24];
+                let all = (flags[k] | access | NOCTTY) as u64;
+                for j in 0..8 { how[j] = (all >> (8 * j as u32)) as u8; }
+                let c = linux::openat2(HERE, target, &how, 24);
+                let told = if a >= 0 { linux::fcntl_getfl(a as u32, 3) } else { 0 };
+                let told_two = if c >= 0 { linux::fcntl_getfl(c as u32, 3) } else { 0 };
+                println!("open {} {} {}: {} {} {} {:o} {:o}", target[0] as char, names[k], access,
+                    if a < 0 { a } else { 0 }, if b < 0 { b } else { 0 }, if c < 0 { c } else { 0 }, told, told_two);
+                unsafe {
+                    if a > 2 { linux::close(a as u32); }
+                    if b > 2 { linux::close(b as u32); }
+                    if c > 2 { linux::close(c as u32); }
+                }
+            }
+        }
+    }
+
+    // Times, through each old call.
+    let mut two = [0u8; 16];
+    two[0] = 10; two[8] = 20;
+    let mut s = [0x55u8; 144];
+    println!("utime {}", linux::utime(b"f\0", Some(&two)));
+    status("stat", linux::stat(b"f\0", &mut s), &s);
+    let mut four = [0u8; 32];
+    four[0] = 30; four[8] = 5; four[16] = 40; four[24] = 6;
+    println!("utimes {}", linux::utimes(b"f\0", Some(&four)));
+    status("fstat", linux::fstat(made as u32, &mut s), &s);
+    four[0] = 50;
+    println!("futimesat {}", linux::futimesat(HERE, b"f\0", Some(&four)));
+    status("lstat f", linux::lstat(b"f\0", &mut s), &s);
+    four[11] = 0x7f;
+    println!("utimes bad {} futimesat bad {}", linux::utimes(b"f\0", Some(&four)), linux::futimesat(HERE, b"f\0", Some(&four)));
+    println!("utime none {} {}", linux::utime(b"none\0", None), linux::utimes(b"none\0", None));
+    println!("utime now {} utimes now {}", linux::utime(b"h\0", None), linux::utimes(b"h\0", None));
+    println!("chmod {}", linux::chmod(b"f\0", 0o4711));
+    status("stat link", linux::stat(b"h\0", &mut s).min(0), &{ for k in 72..120 { s[k] = 0; } s });
+    let answer = linux::lstat(b"l\0", &mut s);
+    for k in 72..120 { s[k] = 0; }
+    status("lstat l", answer, &s);
+    let answer = linux::newfstatat(HERE, b"l\0", &mut s, 0x100);
+    for k in 72..120 { s[k] = 0; }
+    status("newfstatat l", answer, &s);
+    println!("stat none {} lstat none {} fstat bad {} newfstatat bad {}", linux::stat(b"none\0", &mut s), linux::lstat(b"none\0", &mut s), linux::fstat(999, &mut s), linux::newfstatat(HERE, b"f\0", &mut s, 0x8000000));
+    let answer = linux::stat(b"/dev/null\0", &mut s);
+    println!("stat null {} mode {:o} rdev {}", answer, word(&s, 24) as u32, word(&s, 40));
+
+    // Names.
+    println!("access {} {} {}", linux::access(b"f\0", 4), linux::access(b"none\0", 0), linux::access(b"f\0", 9));
+    let mut name = [0u8; 8];
+    let answer = linux::readlink(b"l\0", &mut name, 8);
+    bytes("readlink", answer, &name);
+    println!("readlink file {}", linux::readlink(b"f\0", &mut name, 8));
+    println!("mknod {} {}", linux::mknod(b"p\0", 0o10600, 0), linux::mknod(b"p\0", 0o10600, 0));
+    println!("chown {} lchown {}", linux::chown(b"f\0", 0xffff_ffff, 0xffff_ffff), linux::lchown(b"none\0", 0xffff_ffff, 0xffff_ffff));
+    println!("rename {} {}", linux::rename(b"h\0", b"d/h\0"), linux::rename(b"h\0", b"d/h\0"));
+
+    // Directories: both lists, in order of their names.
+    for old in [true, false] {
+        for room in [23u32, 24, 48, 4096] {
+            let dir = fd(linux::open(b".\0", 0o200000 | NOCTTY, 0));
+            let mut list = [0u8; 4096];
+            let mut total = 0;
+            let mut sum = 0u64;
+            let mut last;
+            loop {
+                last = if old { linux::getdents(dir, &mut list[..room as usize], room) } else { linux::getdents64(dir, &mut list[..room as usize], room) };
+                if last <= 0 { break; }
+                let mut at = 0usize;
+                while at < last as usize {
+                    let length = list[at + 16] as usize + 256 * list[at + 17] as usize;
+                    let start = if old { at + 18 } else { at + 19 };
+                    let kind = if old { list[at + length - 1] } else { list[at + 18] };
+                    let mut hash = kind as u64 * 1000 + length as u64;
+                    let mut k = start;
+                    while list[k] != 0 { hash = hash * 31 + list[k] as u64; k += 1; }
+                    sum += hash;
+                    total += 1;
+                    at += length;
+                }
+            }
+            println!("list old {} room {}: {} names, {} at last, sum {}", old, room, total, last, sum);
+            unsafe { linux::close(dir); }
+        }
+    }
+    println!("getdents of a file {}", linux::getdents(made as u32, &mut [0u8; 64], 64));
+    println!("rmdir {} unlink dir {} unlink {} unlink again {}", linux::rmdir(b"d\0"), linux::unlink(b"d\0"), linux::unlink(b"d/h\0"), linux::unlink(b"d/h\0"));
+    println!("rmdir {} rmdir file {}", linux::rmdir(b"d\0"), linux::rmdir(b"f\0"));
+
+    // Pipes and descriptors.
+    let mut ends = [0u8; 8];
+    for flags in [0u32, 0o4000, 0o40000, 0o2000000, 0o200000, 0o100000, 0o2044000] {
+        let answer = linux::pipe2(&mut ends, flags);
+        if answer == 0 {
+            println!("pipe2 {:o}: {:o} {:o}", flags, linux::fcntl_getfl(ends[0] as u32, 3), linux::fcntl_getfl(ends[4] as u32, 3));
+            unsafe { linux::close(ends[0] as u32); linux::close(ends[4] as u32); }
+        } else {
+            println!("pipe2 {:o}: {}", flags, answer);
+        }
+    }
+    println!("pipe {}", linux::pipe(&mut ends));
+    let (from, to) = (ends[0] as u32, ends[4] as u32);
+    unsafe {
+        println!("dup2 same {} bad {} bad same {} too far {} good {}", linux::dup2(from, from) == from as isize, linux::dup2(999, 50), linux::dup2(999, 999), linux::dup2(from, 0x7fff_ffff), linux::dup2(from, 60));
+        println!("dup3 same {} flag {} good {}", linux::dup3(from, from, 0), linux::dup3(from, 61, 0o4000), linux::dup3(from, 61, 0o2000000));
+    }
+
+    // Waiting.
+    let mut ask = [0u8; 16];
+    ask[0] = from as u8; ask[4] = 1;
+    ask[8] = to as u8; ask[12] = 4;
+    let answer = linux::poll(&mut ask, 2, 0);
+    bytes("poll", answer, &[ask[6], ask[14]]);
+    let answer = linux::poll(&mut ask[..8], 1, 5);
+    println!("poll out of time {}", answer);
+    linux::write(to, b"abc");
+    let answer = linux::poll(&mut ask, 2, 0xffff_ffff);
+    bytes("poll forever", answer, &[ask[6], ask[14]]);
+    let mut set = [0u8; 128];
+    set[from as usize / 8] = 1 << (from % 8);
+    let mut time = [0u8; 16];
+    time[0] = 2;
+    let answer = linux::select(64, &mut set, &mut [0u8; 128], &mut [0u8; 128], Some(&mut time));
+    println!("select {} {} left {}", answer, set[from as usize / 8] == 1 << (from % 8), word(&time, 0));
+    set[7] = 0x80; // 63, which isn't open
+    println!("select bad {}", linux::select(64, &mut set, &mut [0u8; 128], &mut [0u8; 128], Some(&mut time)));
+    let mut short = [0u8; 16];
+    short[9] = 0x20; // 8192 microseconds
+    println!("select none {} left {} {}", linux::select(0, &mut [0u8; 128], &mut [0u8; 128], &mut [0u8; 128], Some(&mut short)), word(&short, 0), word(&short, 8));
+    short = [0xff; 16];
+    println!("select bad time {}", linux::select(0, &mut [0u8; 128], &mut [0u8; 128], &mut [0u8; 128], Some(&mut short)));
+    short = [0; 16]; short[11] = 1; // over a second of microseconds
+    println!("select large time {} {} {}", linux::select(0, &mut [0u8; 128], &mut [0u8; 128], &mut [0u8; 128], Some(&mut short)), word(&short, 0), word(&short, 8));
+
+    // epoll, whose struct is packed only on x86-64.
+    println!("epoll_create {} {}", linux::epoll_create(0), linux::epoll_create1(5));
+    let poller = fd(linux::epoll_create(1));
+    println!("add {} again {} mod {} del none {}", linux::epoll_ctl_add(poller, 1, from, Some(&epoll_event(1, 0x1122334455667788))), linux::epoll_ctl_add(poller, 1, from, Some(&epoll_event(1, 2))),
+        linux::epoll_ctl_mod(poller, 3, from, Some(&epoll_event(0x80000001, 0xfedcba9876543210))), linux::epoll_ctl_del(poller, 2, 999));
+    println!("add null {}", linux::epoll_ctl_add(poller, 1, to, None));
+    println!("add to {}", linux::epoll_ctl_add(poller, 1, to, Some(&epoll_event(4, 77))));
+    let mut list = [0xaau8; 2400];
+    let answer = linux::epoll_wait(poller, &mut list[..36], 3, 0);
+    bytes("epoll_wait", answer, &list[..36]);
+    list = [0xaa; 2400];
+    let answer = linux::epoll_wait(poller, &mut list[..12], 1, 0xffff_ffff);
+    bytes("epoll_wait one", answer, &list[..24]);
+    list = [0xaa; 2400];
+    let answer = linux::epoll_pwait(poller, &mut list, 200, 10, 0);
+    bytes("epoll_pwait", answer, &list[..36]);
+    list = [0xaa; 2400];
+    let answer = linux::epoll_pwait2(poller, &mut list[..24], 2, Some(&[0u8; 16]), 0);
+    bytes("epoll_pwait2", answer, &list[..36]);
+    println!("epoll_wait bad {} {}", linux::epoll_wait(from, &mut list[..12], 1, 0), linux::epoll_wait(999, &mut list[..12], 1, 0));
+    // Many at once, in more than one chunk.
+    let many = fd(linux::epoll_create1(0o2000000));
+    for k in 0..150u64 {
+        let it = fd(linux::eventfd2(1, 0o4000));
+        linux::epoll_ctl_add(many, 1, it, Some(&epoll_event(1, k * 0x0101_0101_0101)));
+    }
+    let answer = linux::epoll_wait(many, &mut list, 200, 0);
+    let mut sum = 0u64;
+    for k in 0..150usize { sum = sum.wrapping_mul(31).wrapping_add(word(&list, 12 * k + 4)); }
+    println!("epoll_wait many {} {} {:02x}", answer, sum, list[1800]);
+    println!("eventfd {} inotify {}", linux::eventfd(3) > 0, linux::inotify_init() > 0);
+
+    // Sockets: the options' numbers.
+    let mut pair = [0u8; 8];
+    println!("socketpair {} flags {}", linux::socketpair(1, 1, 0, &mut pair), linux::socketpair(1, 1 | 0o4000 | 0o2000000, 0, &mut [0u8; 8]));
+    let socket = pair[0] as u32;
+    let mut option = [0u8; 128];
+    let mut size = [128u8, 0, 0, 0];
+    let answer = linux::getsockopt_type(socket, 1, 3, &mut option, &mut size);
+    bytes("type", answer, &[option[0], option[4], size[0]]);
+    let mut wait = [0u8; 16];
+    wait[0] = 3; wait[8] = 0x10; wait[9] = 0x27;
+    println!("rcvtimeo {}", linux::setsockopt_rcvtimeo(socket, 1, 20, Some(&wait), 16));
+    size[0] = 128;
+    let answer = linux::getsockopt_rcvtimeo(socket, 1, 20, &mut option, &mut size);
+    bytes("rcvtimeo", answer, &option[..16]);
+
+    // Queues, whose structs and flags differ.
+    let mut settings = [0u8; 64];
+    settings[8] = 4; settings[16] = 32;
+    let queue = linux::mq_open(b"rattle-probe\0", 0o4102, 0o600, Some(&settings));
+    if queue >= 0 {
+        let mut now = [0u8; 64];
+        let answer = linux::mq_getsetattr(queue as u32, None, &mut now);
+        bytes("mq", answer, &now[..32]);
+        println!("mq getfl {:o} unlink {}", linux::fcntl_getfl(queue as u32, 3), linux::mq_unlink(b"rattle-probe\0"));
+    } else {
+        println!("mq_open {}", queue);
+    }
+    let messages = linux::msgget(0, 0o1600);
+    let mut about = [0u8; 120];
+    let answer = linux::msgctl_stat(messages as u32, 2, &mut about);
+    println!("msgctl {} mode {:o} bytes {} time {}", answer, word(&about, 24) as u32 & 0xffff, word(&about, 88), word(&about, 64) != 0);
+    println!("msgctl rmid {} {}", linux::msgctl_rmid(messages as u32, 0), linux::msgctl_rmid(messages as u32, 0));
+    println!("semctl {} {}", linux::semctl_stat(0x7fff_fff0, 0, 2, &mut [0u8; 104]), linux::semctl_getval(0x7fff_fff0, 0, 12));
+
+    // The rest.
+    let mut clock = [0u8; 8];
+    let answer = linux::time(&mut clock);
+    println!("time {} {}", answer as u64 == word(&clock, 0), answer > 1700000000);
+    println!("getpgrp {}", linux::getpgrp() > 0);
+    println!("getres {} {}", linux::clock_getres(1, &mut two), linux::clock_getres(99, &mut two));
+    let mut about = [0u8; 120];
+    println!("statfs {} {} {}", linux::statfs(b"/proc\0", &mut about), word(&about, 0), word(&about, 64));
+    let mut limits = [0u8; 16];
+    println!("prlimit {}", linux::prlimit64(0, 99, 0, &mut limits));
+    let mut words = [0u8; 390];
+    linux::uname(&mut words);
+    bytes("uname", 0, &words[..6]);
+    println!("unlink {} {} {} {}", linux::unlink(b"f\0"), linux::unlink(b"l\0"), linux::unlink(b"m\0"), linux::unlink(b"p\0"));
+}

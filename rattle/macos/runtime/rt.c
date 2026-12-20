@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// The runtime of a program that mirc compiled, on macOS: starting, aborting, memory, threads and SHA-256.
-// `compiler/backend/runtime` is the one for x86-64 Linux, whose behaviour this follows.
+// The runtime of a program that mirc compiled: starting, aborting, memory, threads and SHA-256. What macOS and
+// Linux do differently is in `on_macos.h` and `on_linux.h`. `compiler/backend/runtime` is the one for x86-64
+// Linux, whose behaviour this follows.
 
+#define _GNU_SOURCE
 #include "rt.h"
 #include <errno.h>
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-#include <mach/vm_page_size.h>
-#include <os/lock.h>
-#include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+// clang's frames aren't those of the backend that a program's stack sizes were chosen for, so each stack gets
+// some times as much. Only what a thread touches takes memory.
+enum { STACK_FACTOR = 4, ALTERNATE = 64 << 10 };
+// Linux's usual limit, which `ulimit -s` gives there, is 8 MiB. This is also for a thread that names no size.
+static const u64 USUAL_STACK = 256ull << 20;
+
+#ifdef __APPLE__
+#include "on_macos.h"
+#else
+#include "on_linux.h"
+#endif
 
 u8 rt_program(void);
 extern const ptr rt_inputs;
@@ -31,20 +41,19 @@ void rt_no_method(void) { rt_unreachable(); }
 // A system call that linux.c lacks.
 u64 rt_no_call(const char *name) { return -(u64)38; }
 
-// ---- Memory. MIR's pages have 4096 bytes, and a page of this Mac has 16384. So a page that only parts of
-// a mapping cover is unmapped when all of those are gone.
+// ---- Memory. MIR's pages have 4096 bytes, and a page of a Mac has 16384, as it may on Linux. So a page that only
+// parts of a mapping cover is unmapped when all of those are gone.
 
 enum { SMALL = 4096, SLOTS = 1 << 14 };
 
-static os_unfair_lock pages_lock = OS_UNFAIR_LOCK_INIT;
 // Open addressing. Each has a page's address, plus the bits of its parts that are in use. A page that is in
 // neither place is wholly in use.
 static u64 partial[SLOTS];
 static u32 partial_count;
 
 static u64 *slot_of(u64 page) {
-  u64 at = (page / vm_page_size * 0x9e3779b97f4a7c15ull) >> 50;
-  while (partial[at] && (partial[at] & -(u64)vm_page_size) != page) at = (at + 1) % SLOTS;
+  u64 at = (page / page_bytes * 0x9e3779b97f4a7c15ull) >> 50;
+  while (partial[at] && (partial[at] & -(u64)page_bytes) != page) at = (at + 1) % SLOTS;
   return &partial[at];
 }
 
@@ -55,65 +64,51 @@ static void forget(u64 *slot) {
   for (u64 at = (slot - partial + 1) % SLOTS; partial[at]; at = (at + 1) % SLOTS) {
     u64 it = partial[at];
     partial[at] = 0;
-    *slot_of(it & -(u64)vm_page_size) = it;
+    *slot_of(it & -(u64)page_bytes) = it;
   }
 }
 
-static u32 all_parts(void) { return (1u << vm_page_size / SMALL) - 1; }
-
-// The library's heap wants its segments of 2 MiB aligned. It counts on Linux to place each mapping right below
-// the last one, which macOS doesn't do, so this aligns what may be a segment.
-static ptr map_fresh(u64 size) {
-  enum { SEGMENT = 2 << 20 };
-  if (size >= SEGMENT / 2) {
-    mach_vm_address_t at = 0;
-    kern_return_t failure = mach_vm_map(
-        mach_task_self(), &at, size, SEGMENT - 1, VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE,
-        VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
-    return failure ? 0 : (ptr)at;
-  }
-  ptr at = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  return at == MAP_FAILED ? 0 : at;
-}
+static u32 all_parts(void) { return (1u << page_bytes / SMALL) - 1; }
 
 ptr rt_map_pages(u64 size) {
   if (size > 1ull << 47) return 0;
-  u64 page = vm_page_size, whole = (size + !size + page - 1) & -page;
+  u64 page = page_bytes, whole = (size + !size + page - 1) & -page;
   ptr at = map_fresh(whole);
   if (!at) return 0;
   u64 parts = (size % page + SMALL - 1) / SMALL;
   if (parts && parts < page / SMALL) {
-    os_unfair_lock_lock(&pages_lock);
+    lock_pages();
     if (partial_count < SLOTS / 4 * 3) {
       u64 last = (u64)at + whole - page;
       *slot_of(last) = last | ((1u << parts) - 1);
       partial_count++;
     }
-    os_unfair_lock_unlock(&pages_lock);
+    unlock_pages();
   }
   return at;
 }
 
 // Parts of one page are gone. If the table is full, the page leaks.
 static void unmap_parts(u64 page, u32 parts) {
-  os_unfair_lock_lock(&pages_lock);
+  lock_pages();
   u64 *slot = slot_of(page);
   u32 left = (*slot ? *slot & all_parts() : all_parts()) & ~parts;
   if (!left) {
     if (*slot) forget(slot);
-    munmap((void *)page, vm_page_size);
+    munmap((void *)page, page_bytes);
   } else if (*slot) {
     *slot = page | left;
   } else if (partial_count < SLOTS / 4 * 3) {
     *slot = page | left;
     partial_count++;
   }
-  os_unfair_lock_unlock(&pages_lock);
+  unlock_pages();
 }
 
 void rt_unmap_pages(ptr start, u64 size) {
   if (!size) return;
-  u64 page = vm_page_size, low = (u64)start, high = low + ((size + SMALL - 1) & -(u64)SMALL);
+  if (page_bytes == SMALL) { munmap(start, size); return; }
+  u64 page = page_bytes, low = (u64)start, high = low + ((size + SMALL - 1) & -(u64)SMALL);
   u64 first = (low + page - 1) & -page, last = high & -page;
   if (first > last) {
     u32 parts = ((1u << (high - low) / SMALL) - 1) << low % page / SMALL;
@@ -123,7 +118,7 @@ void rt_unmap_pages(ptr start, u64 size) {
   if (low < first) unmap_parts(first - page, all_parts() & ~((1u << low % page / SMALL) - 1));
   if (last < high) unmap_parts(last, (1u << high % page / SMALL) - 1);
   if (first == last) return;
-  os_unfair_lock_lock(&pages_lock);
+  lock_pages();
   if (partial_count) {
     if ((last - first) / page < SLOTS) {
       for (u64 at = first; at < last; at += page) {
@@ -136,11 +131,14 @@ void rt_unmap_pages(ptr start, u64 size) {
     }
   }
   munmap((void *)first, last - first);
-  os_unfair_lock_unlock(&pages_lock);
+  unlock_pages();
 }
 
 ptr rt_remap_pages(ptr start, u64 size, u64 new_size) {
   if (!size || size > new_size) return 0;
+#ifdef __linux__
+  if (page_bytes == SMALL) return move_pages(start, size, new_size);
+#endif
   ptr at = rt_map_pages(new_size);
   if (!at) return 0;
   memcpy(at, start, size);
@@ -149,12 +147,6 @@ ptr rt_remap_pages(ptr start, u64 size, u64 new_size) {
 }
 
 // ---- Threads
-
-// clang's frames aren't those of the backend that a program's stack sizes were chosen for, so each stack gets
-// some times as much. Only what a thread touches takes memory.
-enum { STACK_FACTOR = 4, ALTERNATE = 64 << 10 };
-// Linux's usual limit, which `ulimit -s` gives there, is 8 MiB. This is also for a thread that names no size.
-static const u64 USUAL_STACK = 256ull << 20;
 
 struct thread { ptr entry, argument; };
 
@@ -165,15 +157,14 @@ _Thread_local u8 rt_is_first;
 
 static void on_fault(int signal, siginfo_t *info, void *context) {
   u64 at = (u64)info->si_addr;
-  if (stack_low && at < stack_low + vm_page_size && at + (64 << 20) >= stack_low) rt_abort(STACK_OVERFLOW);
+  if (stack_low && at < stack_low + GUARD && at + (64 << 20) >= stack_low) rt_abort(STACK_OVERFLOW);
   // The instruction then faults again, and kills the process.
   struct sigaction standard = {.sa_handler = SIG_DFL};
   sigaction(signal, &standard, 0);
 }
 
 static stack_t watch_stack(void) {
-  pthread_t self = pthread_self();
-  stack_low = (u64)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+  stack_low = lowest_of_stack();
   ptr room = mmap(0, ALTERNATE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   stack_t alternate = {.ss_sp = room, .ss_size = ALTERNATE};
   if (room != MAP_FAILED) sigaltstack(&alternate, 0);
@@ -182,7 +173,7 @@ static stack_t watch_stack(void) {
 
 static void *run_thread(void *it) {
   struct thread thread = *(struct thread *)it;
-  munmap(it, vm_page_size);
+  munmap(it, page_bytes);
   stack_t alternate = watch_stack();
   ((void (*)(ptr))thread.entry)(thread.argument);
   stack_t none = {.ss_flags = SS_DISABLE};
@@ -191,10 +182,7 @@ static void *run_thread(void *it) {
   return 0;
 }
 
-// Drops the locals of a thread that C started. This runs before they are freed, and a pthread key's
-// destructor may not.
-extern void _tlv_atexit(void (*run)(void *), void *argument);
-
+// Drops the locals of a thread that C started.
 static void end_thread(void *alternate) {
   if (rt_thread_end) rt_thread_end();
   stack_t none = {.ss_flags = SS_DISABLE};
@@ -206,7 +194,7 @@ void rt_enter(void) {
   if (stack_low) return;
   // Our code starts with its `main`, so one of C's constructors can't call it.
   if (!has_started) rt_abort(USER_ABORT);
-  _tlv_atexit(end_thread, watch_stack().ss_sp);
+  at_thread_end(end_thread, watch_stack().ss_sp);
 }
 
 _Noreturn void rt_exit(int status) {
@@ -215,58 +203,40 @@ _Noreturn void rt_exit(int status) {
   _exit(status);
 }
 
-static u8 start(void *(*run)(void *), void *argument, u64 stack_size, pthread_t *joined) {
+static u8 start(void *(*run)(void *), void *argument, u64 stack_size) {
   pthread_attr_t settings;
   pthread_t thread;
   pthread_attr_init(&settings);
-  if (!joined) pthread_attr_setdetachstate(&settings, PTHREAD_CREATE_DETACHED);
-  u64 size = (stack_size + vm_page_size - 1) & -(u64)vm_page_size;
-  if (size < 64 << 10) size = 64 << 10;
-  u8 is_started = !pthread_attr_setstacksize(&settings, size) && !pthread_create(joined ? joined : &thread, &settings, run, argument);
+  pthread_attr_setdetachstate(&settings, PTHREAD_CREATE_DETACHED);
+  u64 size = (stack_size + page_bytes - 1) & -(u64)page_bytes;
+  // glibc refuses less than 128 KiB on ARM.
+  if (size < 256 << 10) size = 256 << 10;
+  pthread_attr_setguardsize(&settings, GUARD);
+  u8 is_started = !pthread_attr_setstacksize(&settings, size) && !pthread_create(&thread, &settings, run, argument);
   pthread_attr_destroy(&settings);
   return is_started;
 }
 
 u8 rt_spawn(ptr entry, ptr argument, u64 stack_size) {
   if (stack_size > 1ull << 40) return 0;
-  struct thread *it = mmap(0, vm_page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  struct thread *it = mmap(0, page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (it == MAP_FAILED) return 0;
   *it = (struct thread){entry, argument};
-  if (start(run_thread, it, stack_size ? stack_size * STACK_FACTOR : USUAL_STACK, 0)) return 1;
-  munmap(it, vm_page_size);
+  if (start(run_thread, it, stack_size ? stack_size * STACK_FACTOR : USUAL_STACK)) return 1;
+  munmap(it, page_bytes);
   return 0;
-}
-
-// A wait may end early, so no result matters.
-void rt_wait(ptr word, u32 expected) { os_sync_wait_on_address(word, expected, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE); }
-
-void rt_wait_for(ptr word, u32 expected, u64 nanoseconds) {
-  if (!nanoseconds) { sched_yield(); return; }
-  os_sync_wait_on_address_with_timeout(
-      word, expected, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, nanoseconds);
-}
-
-void rt_wake(ptr word, u32 count) {
-  if (count >= 0x7fffffff) { os_sync_wake_by_address_all(word, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE); return; }
-  while (count-- && !os_sync_wake_by_address_any(word, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE)) {}
 }
 
 // ---- Starting
 
-static void *run_main(void *mask) {
-  watch_stack();
-  pthread_sigmask(SIG_SETMASK, mask, 0);
-  has_started = rt_is_first = 1;
-  rt_exit(rt_program());
-}
-
 // MIR finds the strings through a static: pointers to the first argument, to the first variable and past the
 // last string, and then the same three for a list of their addresses.
+// glibc gives a null for a list of variables that C has cleared.
 static void record_inputs(char **arguments, char **variables) {
   u64 bytes = 0, count = 0;
   char **lists[2] = {arguments, variables};
   for (int k = 0; k < 2; k++)
-    for (char **it = lists[k]; *it; it++, count++) bytes += strlen(*it) + 1;
+    for (char **it = lists[k]; it && *it; it++, count++) bytes += strlen(*it) + 1;
   // Each list ends in a null.
   u64 list_bytes = (count + 2) * 8;
   ptr room = rt_map_pages(list_bytes + bytes);
@@ -276,7 +246,7 @@ static void record_inputs(char **arguments, char **variables) {
   for (int k = 0; k < 2; k++) {
     bounds[k] = text;
     bounds[3 + k] = (ptr)entry;
-    for (char **it = lists[k]; *it; it++) {
+    for (char **it = lists[k]; it && *it; it++) {
       u64 size = strlen(*it) + 1;
       memcpy(text, *it, size);
       *entry++ = text;
@@ -288,22 +258,21 @@ static void record_inputs(char **arguments, char **variables) {
   bounds[5] = (ptr)entry;
 }
 
+static void run_main(void) {
+  watch_stack();
+  has_started = rt_is_first = 1;
+  rt_exit(rt_program());
+}
+
 int main(int count, char **arguments, char **variables) {
+  prepare();
   if (rt_inputs) record_inputs(arguments, variables);
   // Writing to a closed pipe gives an error, where it would have killed the process.
   signal(SIGPIPE, SIG_IGN);
   struct sigaction action = {.sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK};
   sigaction(SIGSEGV, &action, 0);
   sigaction(SIGBUS, &action, 0);
-  // This thread only waits. It takes no signals, so that the program's own threads decide about them.
-  sigset_t all, mask;
-  sigfillset(&all);
-  pthread_sigmask(SIG_SETMASK, &all, &mask);
-  pthread_t thread;
-  if (!start(run_main, &mask, USUAL_STACK, &thread)) rt_overflow();
-  // That returns only if C ended the thread. The process then lives as long as its other threads.
-  pthread_join(thread, 0);
-  pthread_exit(0);
+  on_large_stack(run_main);
 }
 
 // ---- SHA-256. `Sha256.antt` defines both.

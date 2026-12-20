@@ -381,7 +381,7 @@ impl Whole {
         let symbol = self.types.program.crossings.get(&id).and_then(|it| it.symbol.clone());
         let text = match (symbol, text.split_once(" {")) {
             (Some(symbol), Some((header, _))) => {
-                format!("__attribute__((used, visibility(\"default\"))) {header} __asm__(\"_{symbol}\");\n{text}")
+                format!("__attribute__((used, visibility(\"default\"))) {header} __asm__(C_NAME(\"{symbol}\"));\n{text}")
             }
             _ => text,
         };

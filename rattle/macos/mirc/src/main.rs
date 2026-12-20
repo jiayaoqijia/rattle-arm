@@ -59,7 +59,7 @@ fn write(program: mir::Program, main: mir::Id, folder: &str) -> Result<usize, St
 fn write_whole(program: mir::Program, main: mir::Id, folder: &str) -> Result<(), String> {
     match write(program, main, folder)? {
         0 => Ok(()),
-        count => Err(format!("{count} functions that the program may call can't be compiled for this Mac")),
+        count => Err(format!("{count} functions that the program may call can't be compiled for ARM")),
     }
 }
 

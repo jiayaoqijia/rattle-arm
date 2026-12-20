@@ -1,30 +1,38 @@
 ---
 name: rattle-mac-port
-description: Extend or debug rattle-arm, the port of Rattle to Apple silicon Macs - add a missing Linux system call, fix a difference between macOS and Linux, change mirc (MIR to C) or the runtime, and test against real Linux. Use it when a Rattle program gets ENOSYS or behaves differently on a Mac than on Linux, when editing anything in rattle/macos, or when preparing a change to rattle-arm.
+description: Extend or debug rattle-arm, the port of Rattle to Apple silicon Macs and to Linux for ARM - add a missing Linux system call, fix a difference from x86-64 Linux, change mirc (MIR to C) or the runtime, and test against real Linux. Use it when a Rattle program gets ENOSYS or behaves differently on a Mac or an ARM machine than on x86-64 Linux, when editing anything in rattle/macos, or when preparing a change to rattle-arm.
 license: GPL-3.0-only
-compatibility: A built rattle-arm on an Apple silicon Mac, and ideally an x86-64 Linux machine to compare with
+compatibility: A built rattle-arm on an Apple silicon Mac or on Linux for ARM, and ideally an x86-64 Linux machine to compare with
 ---
 
 # Working on the port
 
-To only use Rattle on a Mac, see the `rattle-mac` skill. Paths here start at the `rattle/` folder of the clone.
+To only use Rattle on a Mac or on Linux for ARM, see the `rattle-mac` skill. Paths here start at the `rattle/` folder of the clone.
 
 ## How it fits together
 
-`build/native/rattle`, the compiler, turns a crate into MIR. `macos/mirc` turns that MIR into C, and clang compiles it with `macos/runtime`. Programs still believe that they run on x86-64 Linux, and their contracts say so too. So the runtime has one job: do what Linux does, with Linux's numbers.
+`build/native/rattle`, the compiler, turns a crate into MIR. `macos/mirc` turns that MIR into C, and clang compiles it with `macos/runtime`. Programs still believe that they run on x86-64 Linux, and their contracts say so too. So the runtime has one job: do what Linux does, with the numbers of x86-64 Linux.
 
 | Symptom | Look in |
 |---|---|
-| A system call fails or gives something else than on Linux | `macos/runtime/linux.c` |
-| Threads, waiting, memory mappings, panics, stacks | `macos/runtime/rt.c` |
+| On a Mac, a system call fails or gives something else than on Linux | `macos/runtime/linux.c` |
+| The same on Linux for ARM | `macos/runtime/arm_linux.c` |
+| Threads, waiting, memory mappings, panics, stacks | `macos/runtime/rt.c`, and `on_macos.h` or `on_linux.h` |
 | clang refuses the C, or arithmetic, layout or a match goes wrong | `macos/mirc/src`, mostly `emit.rs` |
+| It goes wrong only with one version of clang, or only with `-O2` | `macos/compile-c.sh`, whose comments name the bugs and the rules of C that it already works around |
 | A target isn't found, or a step runs with wrong options | `macos/rattle.py` |
 
-Don't change Rattle's library, contracts or logic to make something pass on a Mac. Those are the same on both platforms, and a proof is worth nothing if its model was bent to fit.
+Don't change Rattle's library, contracts or logic to make something pass on a Mac. Those are the same on all platforms, and a proof is worth nothing if its model was bent to fit.
 
 To tell `mirc` from the runtime, compile the same program for Linux with `rattle.py cross`, which doesn't use `mirc`, and run that there. `OPTIMIZE=-O0` gives clang's plainest code, for a suspected problem with optimization.
 
-## Adding a system call
+## Linux for ARM
+
+Nearly every call there only has another number, which one of the `AS` macros in `arm_linux.c` gives it. Write a function for a call that ARM lacks, such as `open` or `poll`, and for one whose flags or structs differ: four flags of `open`, `struct stat`, `epoll_event`, `semid64_ds` and old `getdents`. Pass null and bad pointers on to the kernel wherever you can, since it answers `EFAULT` by itself. `macos/tests/linux_calls.rt` makes all of those calls, so add yours to it, and compare its output with that of `rattle.py cross` on x86-64.
+
+Without an ARM machine, cross-compile on x86-64 Linux and run the tests in QEMU. "Testing" in [the port's README](../../rattle/macos/README.md#testing) says how. QEMU hides mistakes in the order of memory accesses, so test code for threads on a real ARM processor too, such as a Mac's.
+
+## Adding a system call on a Mac
 
 1. Run `macos/tests/calls.sh` for the list of what is missing.
 2. Find its declaration, as in `grep -A8 'system_call = "eventfd2"' library/std/src/os/linux.rt library/std/src/intrinsics.rt`. The C function is `sys_` and that name. It takes the same parameters in the same order, each as a `u64`, and returns a `u64`: the result, or minus Linux's error number.
@@ -63,7 +71,7 @@ If macOS has nothing that can do it, return `ENOSYS` or `EOPNOTSUPP` as Linux wo
 | `(cd macos/mirc && cargo test)` | `mirc` |
 | `macos/tests/random_cases.py` | Random programs, compared with Linux |
 
-`known` in the output is a test that can't pass on a Mac, with the reason. Any `FAILED` is yours to explain. Don't edit the runtime while tests run, since they compile it as they go.
+`known` in the output is a test that can't pass on that system, with the reason. Any `FAILED` is yours to explain. Don't edit the runtime while tests run, since they compile it as they go.
 
 A change to `mirc` takes effect after `cargo build --release` in `macos/mirc`, with `CARGO_TARGET_DIR` set to `build/mirc`. A change to the runtime takes effect with the next program that you compile. The compiler itself keeps the old runtime until `macos/build.sh build/native/rattle`, which takes about half an hour.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Runs the tests that aren't programs, with a compiler for this Mac.
+"""Runs the tests that aren't programs, with a compiler for this machine.
 
     others.py [--compiler FILE] [--jobs N] [PACKAGE...]
     others.py --linux [--build-only] [--hashes FILE] ...

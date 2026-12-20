@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Builds the programs of `program_test` rules for macOS, runs them, and checks their status and output.
+"""Builds the programs of `program_test` rules for this machine, runs them, and checks their status and output.
 
     programs.py [--compiler FILE] [--jobs N] [PACKAGE...]
     programs.py --proved ...
+    programs.py [--build-only] [--prebuilt FOLDER] [--seconds N] ...
     programs.py --linux [--build-only] [--prebuilt FOLDER] [--hashes FILE] ...
 
 With --proved, it gets each program's verdict first, and runs the MIR that this proved. Programs that say
@@ -17,10 +18,13 @@ With --loopback, it runs only the tests that want a network of their own, one at
 
 A PACKAGE is a folder with a BUILD.bazel, or one that has some below it. The default is all of tests/.
 
+With --build-only, it only builds them, and --prebuilt runs what that built, from a copy of its build/native/out.
+So x86-64 Linux can build the programs for Linux on ARM, where the machine that runs them needs no compiler. Each
+program has 120 seconds, and --seconds changes that, as for an emulated machine.
+
 With --linux, it builds them for x86-64 Linux with the compiler's own backend. Run it on a Mac with --build-only
-and --hashes, and on Linux with a compiler from there, to see that the two write the same bytes. --prebuilt runs
-the programs that the other built, from a copy of its build/native/out. With --proved too, it only gets the
-verdicts, and the hashes are those of the MIR that they proved.
+and --hashes, and on Linux with a compiler from there, to see that the two write the same bytes. With --proved
+too, it only gets the verdicts, and the hashes are those of the MIR that they proved.
 """
 
 import argparse
@@ -60,16 +64,23 @@ KNOWN = {
     "//tests/config:tables_fit": NESTED,
     "//tests/ffi/signals:signals": NESTED,
     "//tests/ffi/callbacks:callbacks": "its C names x86 registers",
+    "//tests/ffi/overflow:overflow": "an overflow in C's code ends as one in Rattle's does",
+}
+ON_MACOS = {
     "//tests/ffi/environment:cleared": LINUX + "clearenv",
     "//tests/ffi/environment:replaced": LINUX + "clearenv",
     "//tests/ffi/late_return:late_return": LINUX + "sem_init",
-    "//tests/ffi/overflow:overflow": "an overflow in C's code ends as one in Rattle's does",
     "//tests/library/io:extensions": "/dev/null has another number here",
     "//tests/library/paths:tree": "it has a file name that isn't UTF-8, and APFS refuses those",
     "//tests/programs/linux/options:options": "macOS sends 8 probes by default, and Linux 9",
     "//tests/programs/linux/tcp:tcp": LINUX + "TCP_INFO, TCP_QUICKACK and TCP_USER_TIMEOUT",
     "//tests/programs/linux/others:others": LINUX + "tee and splice",
 }
+ON_LINUX = {
+    "//tests/library/pointers/heap:reclaimed": STACKS,
+    "//tests/library/pointers/heap:unclaimed": STACKS,
+}
+KNOWN |= ON_MACOS if sys.platform == "darwin" else ON_LINUX
 
 
 # What `rattle.py verdict` says of programs that it can't prove, though Linux can.
@@ -112,7 +123,7 @@ def data_file(build, package, name, scratch):
     return folder / name
 
 
-def execute(program, test, source, scratch):
+def execute(program, test, source, scratch, seconds=120):
     """Runs a program, and gives its status, its output and its errors."""
     words = list(test["arguments"]) or [str(scratch)]
     source = open(source, "rb") if source else subprocess.DEVNULL
@@ -127,13 +138,13 @@ def execute(program, test, source, scratch):
                 while output.stat().st_size == 0 and running.poll() is None:
                     time.sleep(0.01)
                 running.send_signal(getattr(signal, f"SIG{test['signal']}", None) or int(test["signal"]))
-            status = running.wait(timeout=120)
+            status = running.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             if sys.platform == "darwin":
                 subprocess.run(["sample", str(running.pid), "1", "-file", str(scratch / "sample")], capture_output=True)
             running.kill()
             running.wait()
-            raise Failure("it runs for over 2 minutes")
+            raise Failure(f"it runs for over {seconds} seconds")
     return (128 - status if status < 0 else status), output.read_bytes(), (scratch / "errors").read_text(errors="replace")
 
 
@@ -144,11 +155,11 @@ def build_for_linux(build, package, test, options):
     return build.cross(build.crate(ROOT, package, test["name"]), level)
 
 
-def run_test(build, package, test, scratch, program):
+def run_test(build, package, test, seconds, scratch, program):
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
     source = data_file(build, package, test["input"], scratch) if test["input"] else None
-    status, found, errors = execute(program, test, source, scratch)
+    status, found, errors = execute(program, test, source, scratch, seconds)
     expected = data_file(build, package, test["output"], scratch).read_bytes() if test["output"] else b""
     problems = []
     if status != test["status"]:
@@ -190,14 +201,16 @@ def main():
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--prebuilt", type=pathlib.Path)
     parser.add_argument("--hashes", type=pathlib.Path)
+    parser.add_argument("--seconds", default=120, type=int)
     parser.add_argument("packages", nargs="*", default=["tests", "macos"])
     options = parser.parse_args()
     options.jobs = 1 if options.loopback else options.jobs
     os.environ["JOBS"] = "2"
 
     build = rattle.Build(options.compiler.resolve())
-    # Some tests' helpers switch stacks with functions that Apple has deprecated.
-    build.flags = ["-D_XOPEN_SOURCE=600", "-D_DARWIN_C_SOURCE", "-Wno-deprecated-declarations"]
+    if sys.platform == "darwin":
+        # Some tests' helpers switch stacks with functions that Apple has deprecated.
+        build.flags = ["-D_XOPEN_SOURCE=600", "-D_DARWIN_C_SOURCE", "-Wno-deprecated-declarations"]
     tests = []
     for start in options.packages:
         for file in sorted((ROOT / start).rglob("BUILD.bazel")):
@@ -223,11 +236,13 @@ def main():
                 program = build_for_linux(build, package, test, options)
             elif options.proved:
                 program = build.verdict(build.crate(ROOT, package, test["name"]))
+            elif options.prebuilt:
+                program = options.prebuilt.resolve() / package / f"{test['name']}.unproved"
             else:
                 program = build.program(build.crate(ROOT, package, test["name"]))
             hashes[f"//{package}:{test['name']}"] = build.hash(program)
             if not options.build_only:
-                what = (build, package, test, rattle.NATIVE / "scratch" / package.replace("/", "_") / test["name"], program)
+                what = (build, package, test, options.seconds, rattle.NATIVE / "scratch" / package.replace("/", "_") / test["name"], program)
                 once = options.repeat == 1 or f"//{package}:{test['name']}" in KNOWN
                 run_test(*what) if once else run_often(options.repeat, *what)
             return "ok", ""
