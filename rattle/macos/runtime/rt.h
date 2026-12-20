@@ -23,6 +23,11 @@ typedef struct {} unit;
 #define FLOATS(bits, count) typedef struct { f##bits it[count]; } floats##bits##_##count;
 FLOATS(32, 1) FLOATS(32, 2) FLOATS(32, 3) FLOATS(32, 4) FLOATS(64, 1) FLOATS(64, 2) FLOATS(64, 3) FLOATS(64, 4)
 
+// The name that a linker knows a symbol of C by. macOS puts an underscore before it.
+#define RT_TEXT(it) #it
+#define RT_EXPANDED(it) RT_TEXT(it)
+#define C_NAME(name) RT_EXPANDED(__USER_LABEL_PREFIX__) name
+
 #define INLINE static inline __attribute__((always_inline, unused))
 // For a short function of another file, which clang may inline here and otherwise calls there.
 #define COPY extern inline __attribute__((gnu_inline))

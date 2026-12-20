@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Builds, runs and proves Rattle crates on an Apple silicon Mac, without Bazel.
+"""Builds, runs and proves Rattle crates on an Apple silicon Mac or on Linux for ARM, without Bazel.
 
-    rattle.py build TARGET...            compile programs for this Mac, with no proofs
+    rattle.py build TARGET...            compile programs for this machine, with no proofs
     rattle.py run TARGET [ARGUMENT...]   build a program and run it
     rattle.py check TARGET [OPTION...]   prove a crate as you edit it, like `bazel run TARGET.dev`.
                                          OPTION goes to the theorem step, as in `--only PREFIX`
@@ -17,7 +17,7 @@ reads BUILD.bazel files as Python, which Starlark nearly is, and knows only Ratt
 Proofs run one at a time, since the library's take up to 8 GB. With more memory, set PROOFS to how many may.
 
 A verdict is about the program's MIR, under the model of Linux on x86-64. No theorem covers the ARM
-executable: macos/mirc, clang, macos/runtime and macOS are trusted to run that MIR as the model says.
+executable: macos/mirc, clang, macos/runtime and the system are trusted to run that MIR as the model says.
 """
 
 import collections
@@ -431,13 +431,13 @@ class Build:
         if name not in read.c:
             raise Failure(f"no C library {label} that this script knows")
         library = read.c[name]
-        # Apple's clang has only one code model for executables.
+        # clang for ARM has no code model by the name that x86-64's files ask for.
         own = [read.folder / it.lstrip(":") for it in library["srcs"]]
         own += [it for it in library["copts"] if not it.startswith("-mcmodel")]
         return own + [it for dep in library["deps"] for it in self.c_files(dep, workspace, package)]
 
     def program(self, crate, mir=None, key=None):
-        """Compiles a program for this Mac, from its crates' MIR or from what a verdict wrote. Gives its path."""
+        """Compiles a program for this machine, from its crates' MIR or from what a verdict wrote. Gives its path."""
         if not crate.is_program:
             raise Failure(f"{crate} is a library, so it can't be run")
         if not self.mirc.exists():

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Copies enums of which some variants set fewer bytes than others, in a loop that clang unrolls. Clang 18 and 19 get
+// that wrong, unless compile-c.sh works around it. Each `B` has to end in 0 or 7. From `rattle/`:
+//
+//     macos/rattle.py run macos/tests/unset_fields.rt
+
+#![dialect(Rust)]
+
+use std::fmt::Debug;
+
+#[derive(Clone, Debug)]
+enum Field {
+    A,
+    B(&'static str, &'static u8),
+    C,
+    D { text: &'static str },
+}
+
+const fn text(n: u32) -> &'static str {
+    if n % 2 == 0 { "" } else { "ab" }
+}
+
+const fn number(n: u32) -> &'static u8 {
+    if n % 2 == 0 { &0 } else { &7 }
+}
+
+const fn field(n: u32) -> Field {
+    match n % 5 {
+        0 => Field::A,
+        1 => Field::C,
+        2 => Field::D { text: text(n / 5) },
+        _ => Field::B(text(n / 5), number(n / 7)),
+    }
+}
+
+const fn maybe(n: u32) -> Option<Field> {
+    if n % 4 == 0 { None } else { Some(field(n / 4)) }
+}
+
+fn print(value: &dyn Debug) {
+    println!("{value:?}")
+}
+
+fn show<A: Debug + Clone, B: Debug + Clone>(a: A, b: B) -> (A, B) {
+    print(&(a.clone(), b.clone()));
+    (a, b)
+}
+
+fn main() {
+    for n in 0..4 {
+        print(&show(field(n + 1215), maybe(n + 1216)));
+    }
+}

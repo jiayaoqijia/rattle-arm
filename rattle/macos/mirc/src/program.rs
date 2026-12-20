@@ -439,12 +439,12 @@ impl Whole {
                 Item::Table(witness) => writeln!(out, "extern const ptr W{}[];", witness.0),
                 Item::Foreign(id) => {
                     let Some(Foreign::Symbol(symbol)) = self.types.program.foreign.get(id) else { continue };
-                    writeln!(out, "void X{id}(void) __asm__(\"_{symbol}\");")
+                    writeln!(out, "void X{id}(void) __asm__(C_NAME(\"{symbol}\"));")
                 }
                 Item::Callback(id) => {
                     let crossing = self.types.program.crossings.get(id);
                     let label = match crossing.and_then(|it| it.symbol.as_ref()) {
-                        Some(symbol) => format!(" __asm__(\"_{symbol}\")"),
+                        Some(symbol) => format!(" __asm__(C_NAME(\"{symbol}\"))"),
                         None => String::new(),
                     };
                     writeln!(out, "void C{id}(void){label};")
@@ -704,7 +704,7 @@ fn define_data(out: &mut String, name: &str, kind: &str, size: u64, align: u64, 
     }
     let _ = writeln!(
         out,
-        "{kind}_Alignas({align}) struct __attribute__((packed)) {{{members} }} D{name} __asm__(\"_{name}\") = {{ {values}}};"
+        "{kind}_Alignas({align}) struct __attribute__((packed)) {{{members} }} D{name} __asm__(C_NAME(\"{name}\")) = {{ {values}}};"
     );
 }
 
@@ -769,7 +769,7 @@ mod tests {
         let mut out = String::new();
         define_data(&mut out, "S1", "const ", 24, 8, data);
         let expected = "const _Alignas(8) struct __attribute__((packed)) { u8 m0[4]; u8 z1[4]; ptr m1; u8 z[8]; } \
-                        DS1 __asm__(\"_S1\") = { .m0 = \"\\001\\000a\\\"\", .m1 = (ptr)F1, };\n";
+                        DS1 __asm__(C_NAME(\"S1\")) = { .m0 = \"\\001\\000a\\\"\", .m1 = (ptr)F1, };\n";
         assert_eq!(out, expected);
     }
 }

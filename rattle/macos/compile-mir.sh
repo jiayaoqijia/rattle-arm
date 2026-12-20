@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 
-# compile-mir.sh OUTPUT: compiles the MIR in this folder to an executable for this Mac, through C.
+# compile-mir.sh OUTPUT: compiles the MIR in this folder to an executable for this machine, through C.
 #
 # The folder is the WORK of `stage0.sh`, which runs this if it is the BACKEND. No theorem covers what this
 # makes: mirc, the runtime in `runtime` and clang are all trusted.

@@ -4,7 +4,7 @@ Bug reports, fixes and missing system calls are welcome. For a security problem,
 
 ## Reporting a bug
 
-Say which Mac and which macOS you have, which command you ran, and what it printed. If a program behaves differently than on x86-64 Linux, add the program, as small as you can make it. A bug that also happens on Linux belongs to [upstream](https://github.com/anthropics/rattle).
+Say which machine and which system you have, which command you ran, and what it printed. If a program behaves differently than on x86-64 Linux, add the program, as small as you can make it. A bug that also happens on x86-64 Linux belongs to [upstream](https://github.com/anthropics/rattle).
 
 ## Setting up
 
@@ -19,8 +19,8 @@ Say which Mac and which macOS you have, which command you ran, and what it print
 ## What a change needs
 
 - It stays in `rattle/macos` if it can, so that upstream's releases are easy to merge. A file outside it that you change gets a line that says so, as its license asks.
-- It doesn't change Rattle's library, its contracts or its logic. Those are the same on both platforms.
-- The runtime gives what Linux gives: its errors, in its order of checks. Compare with a real Linux machine, not only with its manual.
+- It doesn't change Rattle's library, its contracts or its logic. Those are the same on all platforms.
+- The runtime gives what Linux gives: its errors, in its order of checks. Compare with a real x86-64 Linux machine, not only with its manual.
 - A bug fix comes with a test that fails without it.
 
 ## Before you open a pull request
@@ -33,7 +33,7 @@ rattle/macos/tests/others.py
 (cd rattle/macos/mirc && cargo test)
 ```
 
-After a change to the runtime or `mirc`, also compare random programs with Linux, as [the port's README](rattle/macos/README.md#testing) describes. If you can't, say so.
+After a change to the runtime or `mirc`, also compare random programs with x86-64 Linux, as [the port's README](rattle/macos/README.md#testing) describes. If you can't, say so.
 
 Writing Rattle or AnTT with an AI model? Give it [the skills](skills) and [AGENTS.md](AGENTS.md). `rattle-mac-port` is the one for work on the port.
 

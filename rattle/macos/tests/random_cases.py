@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Compares what random programs do on a Mac and on Linux.
+"""Compares what random programs do on an ARM machine and on x86-64 Linux.
 
     random_cases.py make FOLDER [--topics NAME,..] [--seeds FIRST-LAST]
-    random_cases.py run FOLDER LOG [--linux] [--level=LEVEL]
+    random_cases.py run FOLDER LOG [--linux] [--level=LEVEL] [--build-only] [--prebuilt FOLDER]
     random_cases.py compare LOG LOG
 
 `make` prints programs with tests/random, each of 100 small cases on a topic. The generator knows nothing of types,
 so this drops the lines that the compiler refuses, and a whole case where a block can't go alone. FOLDER has to be
 inside this checkout, as in build/native/random. Its programs can be copied to another checkout.
 
-`run` builds each program, for this Mac or with --linux for x86-64 Linux, and runs each case twice in a process and
-a folder of its own. The log has each one's output, errors and status. It leaves out a program that it has already.
+`run` builds each program, for ARM or with --linux for x86-64 Linux, and runs each case twice in a process and a
+folder of its own. The log has each one's output, errors and status. It leaves out a program that it has already.
+To run them on a slow machine, build them on a fast one with --build-only, and then give the slow one a copy of
+build/native/out with --prebuilt. --seconds says how long a case may run.
 
-`compare` takes Linux's log first. It ignores a case whose two runs on Linux differ, and prints each other difference.
-Some cases recurse until the stack is full. A Mac's is larger, so one may run out of time there first. Those count apart.
+`compare` takes the log of x86-64 Linux first. It ignores a case whose two runs there differ, and prints each other
+difference. Some cases recurse until the stack is full. It is larger on ARM, so one may run out of time there first.
+Those count apart.
 """
 
 import argparse
@@ -23,6 +26,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import signal
@@ -201,7 +205,7 @@ def prepare(folder):
     (folder / "loop").symlink_to("loop")
 
 
-def run_case(program, case, source):
+def run_case(program, case, source, seconds):
     with tempfile.TemporaryDirectory(prefix="case") as scratch:
         prepare(pathlib.Path(scratch))
         process = subprocess.Popen(
@@ -209,7 +213,7 @@ def run_case(program, case, source):
             env={"PATH": "/usr/bin:/bin", "LANG": "C"}, umask=0o022, start_new_session=True,
         )
         try:
-            out, err = process.communicate(timeout=60)
+            out, err = process.communicate(timeout=seconds)
             status = process.returncode if process.returncode >= 0 else signal.Signals(-process.returncode).name
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
@@ -220,28 +224,35 @@ def run_case(program, case, source):
 
 def run_program(build, folder, options, pool):
     crate = build.crate(ROOT, str(folder.relative_to(ROOT)), "app")
-    program = build.cross(crate, options.level) if options.linux else build.program(crate)
-    cases = (folder / "cases").read_text().split()
-    runs = {case: [pool.submit(run_case, program, case, folder) for _ in range(2)] for case in cases}
+    if options.prebuilt:
+        name = f"app.linux{options.level}" if options.linux else "app.unproved"
+        program = options.prebuilt.resolve() / folder.relative_to(ROOT) / name
+    else:
+        program = build.cross(crate, options.level) if options.linux else build.program(crate)
+    cases = [] if options.build_only else (folder / "cases").read_text().split()
+    runs = {case: [pool.submit(run_case, program, case, folder, options.seconds) for _ in range(2)] for case in cases}
     found = {case: [it.result() for it in both] for case, both in runs.items()}
+    if options.prebuilt:
+        return found
     # A program takes tens of megabytes.
     for it in crate.out.parent.glob("app.*"):
-        shutil.rmtree(it) if it.is_dir() else it.unlink()
+        if not (options.build_only and it == program):
+            shutil.rmtree(it) if it.is_dir() else it.unlink()
     return found
 
 
-def compare(linux, mac):
-    same, unstable, endless, differ, missing = 0, 0, 0, [], sorted(linux.keys() ^ mac.keys())
-    for program in sorted(linux.keys() & mac.keys()):
+def compare(linux, arm):
+    same, unstable, endless, differ, missing = 0, 0, 0, [], sorted(linux.keys() ^ arm.keys())
+    for program in sorted(linux.keys() & arm.keys()):
         for case, (first, second) in linux[program].items():
             if first != second:
                 unstable += 1
                 continue
-            other = next((it for it in mac[program][case] if it != first), None)
+            other = next((it for it in arm[program][case] if it != first), None)
             if other is None:
                 same += 1
                 continue
-            if first[0] == "SIGTRAP" and all(it[0] in ("SIGTRAP", "timeout") and it[1:] == first[1:] for it in mac[program][case]):
+            if first[0] == "SIGTRAP" and all(it[0] in ("SIGTRAP", "timeout") and it[1:] == first[1:] for it in arm[program][case]):
                 endless += 1
                 continue
             differ.append(f"{program} {case}")
@@ -250,7 +261,7 @@ def compare(linux, mac):
                 if a != b:
                     a, b = str(a).split("\n"), str(b).split("\n")
                     at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-                    print(f"  {what}, line {at + 1}\n    linux: {' | '.join(a[at:at + 2])[:300]}\n    mac:   {' | '.join(b[at:at + 2])[:300]}")
+                    print(f"  {what}, line {at + 1}\n    linux: {' | '.join(a[at:at + 2])[:300]}\n    arm:   {' | '.join(b[at:at + 2])[:300]}")
     print(f"{same} cases are the same, {len(differ)} differ, {unstable} aren't stable on Linux, {endless} recurse for too long")
     if missing:
         print(f"{len(missing)} programs are in one log only: {' '.join(missing[:10])}")
@@ -265,6 +276,9 @@ def main():
     parser.add_argument("--seeds", default="1-5")
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--level", default="")
+    parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--prebuilt", type=pathlib.Path)
+    parser.add_argument("--seconds", default=60, type=int)
     parser.add_argument("--jobs", default=os.cpu_count() or 4, type=int)
     options = parser.parse_args()
 
@@ -280,7 +294,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as programs, concurrent.futures.ThreadPoolExecutor(options.jobs) as cases:
         if options.what == "make":
             generator = build.crate(ROOT, "tests/random", "random_program")
-            generator = build.program(generator) if sys.platform == "darwin" else build.cross(generator)
+            generator = build.cross(generator) if platform.machine() == "x86_64" else build.program(generator)
             first, _, last = options.seeds.partition("-")
             seeds = range(int(first), int(last or first) + 1)
             work = {programs.submit(make, build, generator, folder, topic, seed): f"{topic}-{seed}" for seed in seeds for topic in options.topics.split(",")}
@@ -294,7 +308,8 @@ def main():
                 result = it.result()
                 if options.what == "run":
                     found[work[it]] = result
-                    log.write_text(json.dumps(found))
+                    if not options.build_only:
+                        log.write_text(json.dumps(found))
                     result = f"{work[it]}: {len(result)} cases"
                 print(result, flush=True)
             except Exception as why:
