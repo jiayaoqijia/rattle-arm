@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for macOS by the rattle-arm project, 2026.
 
 """Lays the translator's drafts out as an AnTT library, has antt check it, and prints the verdict.
 
@@ -45,8 +46,16 @@ EPS = f'axiom "{CHOICE}.eps" {{ℓ}} : "{CHOICE}.Eps" {{ℓ}}\n'
 EPS_EXISTS = f' : "Prim.∥◌∥₁" {{ℓ + 1}} ("{CHOICE}.Eps" {{ℓ}})\n'
 GRH = '"bridge.Riemann.grh" : "bridge.Statement.GeneralizedRiemannHypothesis"\n'
 TOP = Path(__file__).resolve().parent.parent
+
+
+def processors():
+    """How many processors this process may use. macOS can't say, so there it is all of them."""
+    ours = getattr(os, "sched_getaffinity", None)
+    return len(ours(0)) if ours else os.cpu_count() or 1
+
+
 try:
-    JOBS = int(os.environ.get("JOBS") or len(os.sched_getaffinity(0)))
+    JOBS = int(os.environ.get("JOBS") or processors())
     BATCH = int(os.environ.get("BATCH_MB") or 400) * 10**6
 except ValueError:
     print("JOBS and BATCH_MB must be whole numbers", file=sys.stderr)
@@ -73,6 +82,12 @@ def status_of(code):
 def clear(folder):
     if folder.exists():
         shutil.rmtree(folder)
+
+
+def in_worker(lib, base):
+    """Gives a worker the names of the libraries: it may import this file without the arguments that they depend on."""
+    global LIB, BASE
+    LIB, BASE = lib, base
 
 
 def draft(path):
@@ -525,7 +540,7 @@ def main(args):
     held = (work / "held.txt").read_text("utf-8") if OVER and whole else ""
     clear(work / "statements")
     (work / "left-out.tsv").unlink(missing_ok=True)
-    with ProcessPoolExecutor(JOBS) as pool:
+    with ProcessPoolExecutor(JOBS, initializer=in_worker, initargs=(LIB, BASE)) as pool:
         run = Run(work, antt, pool)
         run.load([] if ALONE else sorted((work / "out/draft").glob("*.jsonl")))
         if not (run.name or ALONE):
